@@ -202,7 +202,7 @@ func ApproveFuncForPolicy(policy, projectRoot string) func(action, target string
 	}
 
 	return func(action, target string, tainted bool) bool {
-		if strings.Contains(action, "harness state") {
+		if strings.Contains(action, "harness state") || strings.Contains(action, "secret") {
 			return false
 		}
 
@@ -214,7 +214,7 @@ func ApproveFuncForPolicy(policy, projectRoot string) func(action, target string
 		}
 
 		for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
-			if part == ".git" || part == config.HarnessDirName {
+			if part == ".git" || part == config.HarnessDirName || part == ".env" || strings.HasPrefix(part, ".env.") {
 				return false
 			}
 		}

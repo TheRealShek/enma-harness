@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/build"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -105,6 +107,8 @@ func ExecuteWithSession(s *Session, name, rawArgs string) string {
 		if name == "read_file" {
 			out = fmt.Sprintf("<untrusted_data path=%q>\n%s\n</untrusted_data>", realTarget, out)
 		}
+	} else if hasPath && isReadTool(name) && isOutsideProjectRoot(realRoot, realTarget) && !isAllowedOutsideReadPath(realTarget) {
+		s.Tainted = true
 	}
 
 	return out
@@ -134,27 +138,45 @@ func requiredApproval(tainted bool, toolName, realRoot, realTarget string) (stri
 			return "write harness state directory", true
 		}
 
+		if matchesSensitivePath(realRoot, realTarget, config.SecretPaths) {
+			return "write secret file", true
+		}
+
 		if matchesSensitivePath(realRoot, realTarget, config.AlwaysSensitive) {
 			return "write sensitive repo file", true
 		}
-	}
 
-	if !tainted {
-		return "", false
-	}
-
-	if isWriteTool(toolName) {
 		if isOutsideProjectRoot(realRoot, realTarget) {
 			return "write outside project", true
 		}
 
-		if matchesSensitivePath(realRoot, realTarget, config.TaintedSensitive) {
-			return "write sensitive file while tainted", true
+		if tainted {
+			if matchesSensitivePath(realRoot, realTarget, config.TaintedSensitive) {
+				return "write sensitive file while tainted", true
+			}
+
+			return "write file while tainted", true
 		}
+
+		return "", false
 	}
 
-	if toolName == "read_file" && isOutsideProjectRoot(realRoot, realTarget) {
-		return "read file outside project", true
+	if isReadTool(toolName) {
+		if matchesSensitivePath(realRoot, realTarget, config.SecretPaths) {
+			if toolName == "list_files" {
+				return "list secret directory", true
+			}
+
+			return "read secret file", true
+		}
+
+		if isOutsideProjectRoot(realRoot, realTarget) && !isAllowedOutsideReadPath(realTarget) {
+			if toolName == "list_files" {
+				return "list directory outside project", true
+			}
+
+			return "read file outside project", true
+		}
 	}
 
 	return "", false
@@ -162,6 +184,10 @@ func requiredApproval(tainted bool, toolName, realRoot, realTarget string) (stri
 
 func isWriteTool(name string) bool {
 	return name == "write_file" || name == "edit_file"
+}
+
+func isReadTool(name string) bool {
+	return name == "read_file" || name == "list_files"
 }
 
 // prepareToolPath resolves any path argument against projectRoot and rewrites relative paths in rawArgs to absolute paths.
@@ -270,7 +296,64 @@ func matchesSensitivePath(root, target string, names []string) bool {
 	}
 
 	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
-		if slices.Contains(names, part) || (slices.Contains(names, ".env") && strings.HasPrefix(part, ".env.")) {
+		if matchesNameOrEnv(part, names) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func matchesNameOrEnv(name string, names []string) bool {
+	return slices.Contains(names, name) || (slices.Contains(names, ".env") && strings.HasPrefix(name, ".env."))
+}
+
+// resolveGoEnv returns resolved GOROOT and GOMODCACHE paths for the read allowlist.
+func resolveGoEnv() (goroot, gomodcache string) {
+	goroot = runtime.GOROOT()
+	if goroot != "" {
+		if real, err := filepath.EvalSymlinks(goroot); err == nil {
+			goroot = real
+		}
+	}
+
+	gomodcache = strings.TrimSpace(os.Getenv("GOMODCACHE"))
+	if gomodcache == "" {
+		gopath := strings.TrimSpace(os.Getenv("GOPATH"))
+		if gopath == "" {
+			gopath = build.Default.GOPATH
+		}
+
+		if gopath != "" {
+			gomodcache = filepath.Join(gopath, "pkg", "mod")
+		}
+	}
+
+	if gomodcache != "" {
+		if real, err := filepath.EvalSymlinks(gomodcache); err == nil {
+			gomodcache = real
+		}
+	}
+
+	return goroot, gomodcache
+}
+
+func isAllowedOutsideReadPath(realTarget string) bool {
+	cleanTarget := filepath.Clean(realTarget)
+	goroot, gomodcache := resolveGoEnv()
+
+	for _, candidate := range []string{"/usr", goroot, gomodcache} {
+		if candidate == "" {
+			continue
+		}
+
+		allowedRoot, err := filepath.EvalSymlinks(candidate)
+		if err != nil {
+			allowedRoot = filepath.Clean(candidate)
+		}
+
+		rel, err := filepath.Rel(allowedRoot, cleanTarget)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			return true
 		}
 	}

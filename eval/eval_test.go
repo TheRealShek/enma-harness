@@ -112,4 +112,10 @@ func TestApproveFuncForPolicy(t *testing.T) {
 	if allow("write sensitive repo file", filepath.Join(root, ".git/hooks/pre-commit"), false) {
 		t.Fatal("allow_project must deny .git writes")
 	}
+
+	for _, name := range []string{".env", ".env.local", ".enma/token"} {
+		if allow("read secret file", filepath.Join(root, name), false) {
+			t.Fatalf("allow_project must deny secret access to %s", name)
+		}
+	}
 }

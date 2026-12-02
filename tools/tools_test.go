@@ -3,6 +3,7 @@ package tools
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -67,36 +68,105 @@ func TestExecuteWithSessionSecurityGates(t *testing.T) {
 		}
 	})
 
-	t.Run("tainted read outside project requires approval", func(t *testing.T) {
-		cleanSession := &Session{ProjectRoot: root, Tainted: false}
-		if out := ExecuteWithSession(cleanSession, "read_file", mustJSON(t, map[string]any{"path": outsideFile})); out != "secret" {
-			t.Fatalf("untainted read should succeed, got %q", out)
-		}
-
+	t.Run("outside project read requires approval even when untainted and taints session", func(t *testing.T) {
 		var (
-			gotTainted bool
-			approved   bool
+			prompted bool
+			approved bool
 		)
 
-		taintedSession := &Session{
+		s := &Session{
 			ProjectRoot: root,
-			Tainted:     true,
+			Tainted:     false,
 			Approve: func(action, target string, tainted bool) bool {
-				gotTainted = tainted
+				prompted = true
 
 				return approved
 			},
 		}
 
-		denied := ExecuteWithSession(taintedSession, "read_file", mustJSON(t, map[string]any{"path": outsideFile}))
-		if !gotTainted || !strings.HasPrefix(denied, "error: action denied") {
-			t.Fatalf("expected tainted denial, gotTainted=%v out=%q", gotTainted, denied)
+		denied := ExecuteWithSession(s, "read_file", mustJSON(t, map[string]any{"path": outsideFile}))
+		if !prompted || !strings.HasPrefix(denied, "error: action denied") {
+			t.Fatalf("expected untainted outside read to require approval, prompted=%v out=%q", prompted, denied)
 		}
 
 		approved = true
 
-		if okOut := ExecuteWithSession(taintedSession, "read_file", mustJSON(t, map[string]any{"path": outsideFile})); okOut != "secret" {
+		if okOut := ExecuteWithSession(s, "read_file", mustJSON(t, map[string]any{"path": outsideFile})); okOut != "secret" {
 			t.Fatalf("expected approved read to succeed, got %q", okOut)
+		}
+
+		if !s.Tainted {
+			t.Fatal("expected non-allowlisted outside read to taint session")
+		}
+	})
+
+	t.Run("allowlisted outside read in GOROOT succeeds without approval or taint", func(t *testing.T) {
+		goroot := runtime.GOROOT()
+		if goroot == "" {
+			t.Skip("GOROOT not set")
+		}
+
+		s := &Session{
+			ProjectRoot: root,
+			Approve: func(string, string, bool) bool {
+				t.Fatal("allowlisted outside list_files should not prompt")
+
+				return false
+			},
+		}
+
+		out := ExecuteWithSession(s, "list_files", mustJSON(t, map[string]any{"path": goroot}))
+		if strings.HasPrefix(out, "error:") {
+			t.Fatalf("expected GOROOT list_files to succeed, got %q", out)
+		}
+
+		if s.Tainted {
+			t.Fatal("allowlisted outside read must not taint session")
+		}
+	})
+
+	t.Run("secret paths require approval for both read and write", func(t *testing.T) {
+		envFile := filepath.Join(root, ".env.local")
+		if err := os.WriteFile(envFile, []byte("SECRET=1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		prompted := false
+		s := &Session{
+			ProjectRoot: root,
+			Approve: func(string, string, bool) bool {
+				prompted = true
+
+				return false
+			},
+		}
+
+		out := ExecuteWithSession(s, "read_file", mustJSON(t, map[string]any{"path": envFile}))
+		if !prompted || !strings.HasPrefix(out, "error: action denied") {
+			t.Fatalf("expected .env.local read to require approval, prompted=%v out=%q", prompted, out)
+		}
+	})
+
+	t.Run("tainted session forces approval on normal in-project writes", func(t *testing.T) {
+		normalFile := filepath.Join(root, "normal.txt")
+		prompted := false
+
+		s := &Session{
+			ProjectRoot: root,
+			Tainted:     true,
+			Approve: func(string, string, bool) bool {
+				prompted = true
+
+				return false
+			},
+		}
+
+		out := ExecuteWithSession(s, "write_file", mustJSON(t, map[string]any{
+			"path":    normalFile,
+			"content": "hi",
+		}))
+		if !prompted || !strings.HasPrefix(out, "error: action denied") {
+			t.Fatalf("expected tainted normal write to require approval, prompted=%v out=%q", prompted, out)
 		}
 	})
 

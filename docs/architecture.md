@@ -25,7 +25,7 @@ flowchart TD
 
 Every package reads its URLs, prompts, and limits from `config`. Changing the model, `ChatCompletionsURL`, `MaxContextTokens`, `ReadFileMaxLines`, `ThreadsPerPage`, `ShowThinkingTraces`, or `InMemoryOnly` happens in one file.
 
-The path lists for security checks live here too: `AlwaysSensitive` (`.git`, `.vscode`, `.zed`, `.mcp.json`, `.enma`) and `TaintedSensitive` (`AGENTS.md`).
+The path lists for security checks live here too: `AlwaysSensitive` (`.git`, `.vscode`, `.zed`, `.mcp.json`), `SecretPaths` (`.env`, `.env.*`, `.enma`), and `TaintedSensitive` (`AGENTS.md`).
 
 ## 2. Local tools and security gates (`tools/`)
 
@@ -38,10 +38,13 @@ The model can't touch your disk on its own. It asks the harness to run one of fo
 
 Why doesn't the CLI call `Run` directly? Because a model can ask to edit `.git/hooks` or follow hidden instructions inside an untrusted file. Every tool call goes through `ExecuteWithSession` instead.
 
-Before a tool runs, `resolveRealPath` walks up to the nearest existing parent folder and runs `filepath.EvalSymlinks`. That stops a symlink inside the repo from hiding a real target outside it. Then `requiredApproval` enforces two rules in Go code:
+Before a tool runs, `resolveRealPath` walks up to the nearest existing parent folder and runs `filepath.EvalSymlinks`. That stops a symlink inside the repo from hiding a real target outside it. Then `requiredApproval` enforces these rules in Go code:
 
-1. Writes to `~/.enma` or `AlwaysSensitive` repo paths always ask `[y/N]`, even in a clean session.
-2. Reading or listing inside `untrusted/` flips `Session.Tainted` to `true`, and `read_file` wraps every returned slice in `<untrusted_data>` tags so partial line reads can't strip the boundary. Once tainted, any read or write outside `ProjectRoot` and any write to `TaintedSensitive` asks `[y/N]` with a warning.
+1. Writes to `~/.enma` or `AlwaysSensitive` repo paths always ask `[y/N]`. Reads, lists, and writes on `SecretPaths` always ask `[y/N]`.
+2. Outside-project reads and writes ask `[y/N]`, except reads and listings inside `/usr`, `GOROOT`, or `GOMODCACHE`. The allowlist checks resolved paths with `filepath.Rel`. Approved reads outside the allowlist taint the session.
+3. Reading or listing inside `untrusted/` taints the session. `read_file` wraps each returned slice in `<untrusted_data>` tags. All writes in a tainted session require approval.
+
+The read allowlist trusts system files and cached Go dependencies. Those dependencies can contain third-party text, so being allowlisted does not establish that their contents are trustworthy.
 
 ## 3. Thread storage (`threads/`)
 

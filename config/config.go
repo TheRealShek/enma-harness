@@ -46,7 +46,12 @@ const (
 var (
 	// AlwaysSensitive requires approval before writing, even in an untainted session.
 	AlwaysSensitive = []string{
-		".git", ".vscode", ".zed", ".mcp.json", HarnessDirName,
+		".git", ".vscode", ".zed", ".mcp.json",
+	}
+
+	// SecretPaths requires approval before reading, listing, or writing.
+	SecretPaths = []string{
+		".env", HarnessDirName,
 	}
 
 	// TaintedSensitive requires approval before writing only when the session is tainted.
