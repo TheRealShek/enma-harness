@@ -99,7 +99,7 @@ func TestReadFileRun(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		if !strings.Contains(out, "over 10240 bytes cap") {
+		if !strings.Contains(out, fmt.Sprintf("over %d bytes cap", config.ReadFileMaxBytes)) {
 			t.Errorf("unexpected output: %q", out)
 		}
 	})

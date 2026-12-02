@@ -37,7 +37,7 @@ const (
 // Tool limits and untrusted path marker.
 const (
 	ReadFileMaxLines    = 500
-	ReadFileMaxBytes    = 10 * 1024
+	ReadFileMaxBytes    = MaxContextTokens * 4 * 8 / 100 // 8% of MaxContextTokens (~4 bytes/token)
 	ListFilesMaxEntries = 100
 	UntrustedDirName    = "untrusted"
 )

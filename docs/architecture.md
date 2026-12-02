@@ -31,7 +31,7 @@ The path lists for security checks live here too: `AlwaysSensitive` (`.git`, `.v
 
 The model can't touch your disk on its own. It asks the harness to run one of four tools registered in `tools.All`:
 
-- `read_file` reads UTF-8 line slices capped by `ReadFileMaxLines` and `ReadFileMaxBytes`.
+- `read_file` reads UTF-8 line slices capped by `ReadFileMaxLines` and `ReadFileMaxBytes` (8% of `MaxContextTokens * 4`, using roughly four bytes per token).
 - `list_files` paginates directory entries capped by `ListFilesMaxEntries`, marking folders with `/`.
 - `edit_file` replaces one exact substring in an existing file via `atomicWriteFile` (temp file, `Sync`, `Chmod`, `Rename`).
 - `write_file` creates new UTF-8 files and missing parent folders. It refuses to overwrite an existing file unless `overwrite: true` is passed.
