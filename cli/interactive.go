@@ -89,7 +89,20 @@ func newToolSession(wd string, scanner *bufio.Scanner) *tools.Session {
 				fmt.Println(styleError("Warning: session has read untrusted data. Review what the model is trying to do before approving."))
 			}
 
-			fmt.Printf("%s %s (%s) [y/N]: ", styleTool("Approval required:"), action, target)
+			safeAction := sanitizeDisplay(action)
+			safeTarget := sanitizeDisplay(target)
+
+			if strings.Contains(safeTarget, "\n") {
+				fmt.Printf("%s %s:\n", styleTool("Approval required:"), safeAction)
+
+				for line := range strings.SplitSeq(safeTarget, "\n") {
+					fmt.Println("  " + line)
+				}
+
+				fmt.Print("Approve? [y/N]: ")
+			} else {
+				fmt.Printf("%s %s (%s) [y/N]: ", styleTool("Approval required:"), safeAction, safeTarget)
+			}
 
 			if !scanner.Scan() {
 				return false

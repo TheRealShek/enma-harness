@@ -42,3 +42,13 @@ func TestFormatThoughtDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeDisplay(t *testing.T) {
+	in := "ok\n\t\x1b[31mred\r\x08\x7f\u0085\xff\u202ebidi\u2066iso\u200e\u061c\u200bzw\ufeff\U000e0041"
+	got := sanitizeDisplay(in)
+	want := "ok\n\t\\x1b[31mred\\x0d\\x08\\x7f\\x85\\xff\\u202ebidi\\u2066iso\\u200e\\u061c\\u200bzw\\ufeff\\U000e0041"
+
+	if got != want {
+		t.Fatalf("sanitizeDisplay mismatch:\ngot:  %q\nwant: %q", got, want)
+	}
+}

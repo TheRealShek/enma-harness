@@ -221,7 +221,7 @@ func (s *cliSession) printThreadsPage(items []threads.Metadata, page, totalPages
 			taintTag = " [tainted]"
 		}
 
-		fmt.Printf(" %s %2d. %s (%s)%s\n", marker, i+1, m.Name, m.UpdatedAt.Local().Format("2006-01-02 15:04"), taintTag)
+		fmt.Printf(" %s %2d. %s (%s)%s\n", marker, i+1, sanitizeDisplay(m.Name), m.UpdatedAt.Local().Format("2006-01-02 15:04"), taintTag)
 	}
 }
 
@@ -234,6 +234,6 @@ func (s *cliSession) loadThread(id string) {
 		return
 	}
 
-	fmt.Println(styleMuted(fmt.Sprintf("Resumed %q (%d messages, tainted=%v)", meta.Name, len(s.runner.Conversation())-1, s.runner.ToolSession().Tainted)))
+	fmt.Println(styleMuted(fmt.Sprintf("Resumed %q (%d messages, tainted=%v)", sanitizeDisplay(meta.Name), len(s.runner.Conversation())-1, s.runner.ToolSession().Tainted)))
 	fmt.Println()
 }

@@ -56,7 +56,7 @@ Keeping `meta.json` separate from `events.jsonl` lets `/rename` and taint update
 
 `llm/chat.go` posts `[]llm.Message` and `tools.Specs()` to `ChatCompletionsURL` with `stream: true`. It routes `delta.reasoning`, `delta.reasoning_content`, and `<think>...</think>` blocks into `onToken(token, isThinking)`, assembles chunked `tool_calls` by index, and falls back to byte-based token estimates when the server omits `usage`.
 
-`cli/display.go` renders streamed tokens with `cli/colors.go`. When `ShowThinkingTraces` is false, it runs a rhombus spinner (`◇ ◈ ◆ ◈`) on TTY stdout and clears the line when the answer starts or errors. The harness still captures `reply.Reasoning` and saves it to `events.jsonl`.
+`cli/display.go` renders streamed tokens with `cli/colors.go`. It shows control characters, invalid UTF-8, and misleading Unicode characters as visible escapes in displayed model text, tool arguments and output, approval prompts, and thread names. Raw tool data stays unchanged. When `ShowThinkingTraces` is false, it runs a rhombus spinner (`◇ ◈ ◆ ◈`) on TTY stdout and clears the line when the answer starts or errors. The harness still captures `reply.Reasoning` and saves it to `events.jsonl`.
 
 `harness/context.go` counts prompt, completion, tool, and reasoning tokens against `MaxContextTokens` and formats the context badge after each reply.
 

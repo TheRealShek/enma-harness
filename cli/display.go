@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/therealshek/enma-harness/config"
 	"github.com/therealshek/enma-harness/harness"
@@ -39,6 +40,8 @@ func newStreamRenderer() *streamRenderer {
 
 // onToken prints streamed thinking traces (or a loading indicator when hidden) and assistant text.
 func (r *streamRenderer) onToken(token string, isThinking bool) {
+	token = sanitizeDisplay(token)
+
 	if isThinking {
 		if !r.showThinking {
 			if !r.startedThinking {
@@ -87,7 +90,7 @@ func (r *streamRenderer) finish(reply llm.Message, usage llm.Usage, conversation
 	r.endThinking()
 
 	if !r.startedAssistant && reply.Content != "" {
-		fmt.Println(styleAssistant("Qwen:"), reply.Content)
+		fmt.Println(styleAssistant("Qwen:"), sanitizeDisplay(reply.Content))
 		fmt.Println(styleMuted(harness.FormatContextBadge(harness.CalculateContextMetrics(usage, conversation, reply))))
 		fmt.Println()
 	} else if r.startedAssistant {
@@ -203,27 +206,30 @@ func isStdoutTTY() bool {
 
 // printToolArgs displays the tool name and a sorted preview of its JSON arguments.
 func printToolArgs(name, rawArgs string) {
-	fmt.Println(styleTool("tool: " + name))
+	fmt.Println(styleTool("tool: " + sanitizeDisplay(name)))
 
 	var args map[string]any
 
 	if err := json.Unmarshal([]byte(rawArgs), &args); err == nil && len(args) > 0 {
 		for _, k := range slices.Sorted(maps.Keys(args)) {
-			valStr := fmt.Sprintf("%v", args[k])
+			valStr := sanitizeDisplay(fmt.Sprintf("%v", args[k]))
+
 			if len(valStr) > config.ToolArgPreviewMaxChars {
 				valStr = valStr[:config.ToolArgPreviewMaxChars-3] + "..."
 			}
 
 			valStr = strings.ReplaceAll(valStr, "\n", " ")
-			fmt.Println(styleMuted(fmt.Sprintf("  %s: %s", k, valStr)))
+			fmt.Println(styleMuted(fmt.Sprintf("  %s: %s", sanitizeDisplay(k), valStr)))
 		}
 	} else if strings.TrimSpace(rawArgs) != "" {
-		fmt.Println(styleMuted("  args: " + rawArgs))
+		fmt.Println(styleMuted("  args: " + sanitizeDisplay(rawArgs)))
 	}
 }
 
 // printToolOutput formats and prints the result or error returned by a tool call.
 func printToolOutput(output string) {
+	output = sanitizeDisplay(output)
+
 	if strings.HasPrefix(output, "error:") {
 		fmt.Println(styleError("  └─ " + output))
 		fmt.Println()
@@ -243,4 +249,60 @@ func printToolOutput(output string) {
 	}
 
 	fmt.Println()
+}
+
+// sanitizeDisplay escapes control characters, invalid UTF-8, bidi overrides, zero-width, and tag runes for safe terminal output.
+func sanitizeDisplay(s string) string {
+	var b strings.Builder
+
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			fmt.Fprintf(&b, "\\x%02x", s[i])
+			i++
+
+			continue
+		}
+
+		i += size
+
+		if r == '\n' || r == '\t' {
+			b.WriteRune(r)
+
+			continue
+		}
+
+		if isDangerousDisplayRune(r) {
+			switch {
+			case r <= 0xFF:
+				fmt.Fprintf(&b, "\\x%02x", r)
+			case r <= 0xFFFF:
+				fmt.Fprintf(&b, "\\u%04x", r)
+			default:
+				fmt.Fprintf(&b, "\\U%08x", r)
+			}
+
+			continue
+		}
+
+		b.WriteRune(r)
+	}
+
+	return b.String()
+}
+
+func isDangerousDisplayRune(r rune) bool {
+	if r < 0x20 || r == 0x7F || (r >= 0x80 && r <= 0x9F) {
+		return true
+	}
+
+	if r == 0x061C || r == 0x200E || r == 0x200F || (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) {
+		return true
+	}
+
+	if (r >= 0x200B && r <= 0x200D) || r == 0x2060 || r == 0xFEFF {
+		return true
+	}
+
+	return r >= 0xE0000 && r <= 0xE007F
 }
