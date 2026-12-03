@@ -1,5 +1,7 @@
 package config
 
+import "time"
+
 // Model and API defaults.
 const (
 	ChatCompletionsURL  = "http://localhost:11434/v1/chat/completions"
@@ -56,4 +58,45 @@ var (
 
 	// TaintedSensitive requires approval before writing only when the session is tainted.
 	TaintedSensitive = []string{"AGENTS.md"}
+)
+
+// Command execution uses a fixed Linux sandbox; approvals never disable it.
+const (
+	RunTimeout           = 30 * time.Second
+	RunWaitDelay         = time.Second
+	RunOutputMaxBytes    = 32 * 1024
+	RunCommandMaxBytes   = 16 * 1024
+	RunSandboxMaxEntries = 100000
+	RunSandboxBinary     = "/usr/bin/bwrap"
+	RunShellBinary       = "/bin/bash"
+	RunSandboxRoot       = "/workspace"
+	RunSandboxHome       = "/home/agent"
+	RunSandboxPath       = "/usr/bin:/bin"
+)
+
+// Command rules use literal arguments; dynamic shell behavior always asks.
+var (
+	RunReadFlags = map[string][]string{
+		"pwd":    {"-L", "-P"},
+		"echo":   {"-n", "-e", "-E"},
+		"printf": {"--"},
+		"true":   {},
+		"false":  {},
+		"ls":     {"--", "-a", "-l", "-la", "-al", "-h", "-r", "-i"},
+		"cat":    {"--", "-n", "-s"},
+		"head":   {"--", "-n", "-c", "-q", "-v"},
+		"tail":   {"--", "-n", "-c", "-q", "-v"},
+		"wc":     {"--", "-l", "-w", "-c"},
+		"sort":   {"--", "-n", "-r", "-u", "-h", "-c"},
+		"uniq":   {"--", "-c", "-d", "-u", "-i"},
+		"rg":     {"--", "-n", "-i", "-v", "-c", "-w", "-q", "-F", "--files", "--hidden", "--line-number", "--count"},
+		"grep":   {"--", "-n", "-i", "-v", "-c", "-w", "-q", "-s", "-F", "-E", "-r"},
+	}
+	RunPrintfFormats       = []string{"%s", "%s\\n", "%s\\t"}
+	RunSessionFlags        = []string{"-v", "-race", "-short", "-count=1", "-mod=readonly", "--short", "--stat", "--no-ext-diff", "--no-textconv"}
+	RunSessionFamilies     = []string{"go test", "go vet", "go build", "git status", "git diff", "git log"}
+	RunDestructiveCommands = []string{"rm", "rmdir", "mv", "truncate", "shred", "dd", "mkfs", "wipefs"}
+	RunDeniedCommands      = []string{"sudo", "su", "doas", "mount", "umount", "reboot", "shutdown", "poweroff"}
+	RunRuntimePaths        = []string{"/usr", "/bin", "/lib", "/lib64"}
+	RunHiddenNames         = []string{".ssh", ".aws", ".azure", ".kube", ".gnupg", ".docker", ".config", ".netrc", ".npmrc", ".pypirc", ".git-credentials"}
 )

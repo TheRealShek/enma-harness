@@ -62,6 +62,7 @@ func TestRunnerEventsFoldAndApproval(t *testing.T) {
 		threads.EventUserMessage,
 		threads.EventLLMResponse,
 		threads.EventToolApproval,
+		threads.EventToolPermission,
 		threads.EventToolResult,
 		threads.EventLLMResponse,
 	}
@@ -91,9 +92,9 @@ func TestRunnerEventsFoldAndApproval(t *testing.T) {
 		t.Fatalf("LoadThread failed: %v", err)
 	}
 
-	if len(resumed.conversation) != len(r.conversation) || resumed.eventSeq != 6 {
-		t.Fatalf("resumed conversation len=%d seq=%d, want len=%d seq=6",
-			len(resumed.conversation), resumed.eventSeq, len(r.conversation))
+	if len(resumed.conversation) != len(r.conversation) || resumed.eventSeq != int64(len(wantTypes)) {
+		t.Fatalf("resumed conversation len=%d seq=%d, want len=%d seq=%d",
+			len(resumed.conversation), resumed.eventSeq, len(r.conversation), len(wantTypes))
 	}
 }
 

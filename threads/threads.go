@@ -26,13 +26,14 @@ const (
 
 // Event type constants for the append-only thread log.
 const (
-	EventThreadStarted = "thread.started"
-	EventUserMessage   = "user.message"
-	EventLLMResponse   = "llm.response"
-	EventLLMError      = "llm.error"
-	EventToolApproval  = "tool.approval"
-	EventToolResult    = "tool.result"
-	EventEvalCheck     = "eval.check"
+	EventThreadStarted  = "thread.started"
+	EventUserMessage    = "user.message"
+	EventLLMResponse    = "llm.response"
+	EventLLMError       = "llm.error"
+	EventToolApproval   = "tool.approval"
+	EventToolPermission = "tool.permission"
+	EventToolResult     = "tool.result"
+	EventEvalCheck      = "eval.check"
 )
 
 // Event represents one append-only entry in a thread's events.jsonl log.

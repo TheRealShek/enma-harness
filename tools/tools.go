@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,10 +26,13 @@ type Tool interface {
 
 // Session tracks the project root, taint state, and approval callbacks for tool calls.
 type Session struct {
-	ProjectRoot string
-	Tainted     bool
-	Approve     func(action, target string, tainted bool) bool
-	OnApproval  func(action, target string, tainted, approved bool)
+	ProjectRoot  string
+	Tainted      bool
+	Approve      func(action, target string, tainted bool) bool
+	OnApproval   func(action, target string, tainted, approved bool)
+	Prompt       func(PermissionRequest) ApprovalResponse
+	OnPermission func(PermissionEvent)
+	grants       map[string]bool
 }
 
 // All lists every active tool available in the harness.
@@ -37,6 +41,7 @@ var All = []Tool{
 	&ListFilesTool{},
 	&EditFileTool{},
 	&WriteFileTool{},
+	&RunCommandTool{},
 }
 
 // Specs formats registered tools into the OpenAI function schema expected by the API.
@@ -66,6 +71,15 @@ func Execute(name, rawArgs string) string {
 
 // ExecuteWithSession enforces path, symlink, and taint approval gates before running a tool.
 func ExecuteWithSession(s *Session, name, rawArgs string) string {
+	return ExecuteWithContext(context.Background(), s, name, rawArgs)
+}
+
+// ExecuteWithContext enforces tool policy and propagates cancellation into commands.
+func ExecuteWithContext(ctx context.Context, s *Session, name, rawArgs string) string {
+	if err := ctx.Err(); err != nil {
+		return "error: " + err.Error()
+	}
+
 	t := findTool(name)
 	if t == nil {
 		return "error: unknown tool " + name
@@ -74,6 +88,10 @@ func ExecuteWithSession(s *Session, name, rawArgs string) string {
 	if s == nil {
 		wd, _ := os.Getwd()
 		s = &Session{ProjectRoot: wd}
+	}
+
+	if name == "run_command" {
+		return s.runCommand(ctx, rawArgs)
 	}
 
 	realRoot, err := resolveRealPath(s.ProjectRoot)
@@ -85,13 +103,10 @@ func ExecuteWithSession(s *Session, name, rawArgs string) string {
 
 	if hasPath {
 		if action, needsApproval := requiredApproval(s.Tainted, name, realRoot, realTarget); needsApproval {
-			approved := s.requestApproval(action, realTarget)
-			if s.OnApproval != nil {
-				s.OnApproval(action, realTarget, s.Tainted, approved)
-			}
-
-			if !approved {
-				return "error: action denied by user"
+			req := PermissionRequest{Tool: name, Action: action, Target: realTarget,
+				Decision: Ask, Reason: action, Scope: "this action on this exact path"}
+			if approved, denial := s.authorize(req); !approved {
+				return denial
 			}
 		}
 	}
@@ -122,14 +137,6 @@ func findTool(name string) Tool {
 	}
 
 	return nil
-}
-
-func (s *Session) requestApproval(action, target string) bool {
-	if s.Approve == nil {
-		return false
-	}
-
-	return s.Approve(action, target, s.Tainted)
 }
 
 func requiredApproval(tainted bool, toolName, realRoot, realTarget string) (string, bool) {

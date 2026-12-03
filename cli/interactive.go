@@ -80,37 +80,56 @@ func RunInteractive(ctx context.Context) error {
 	return scanner.Err()
 }
 
-// newToolSession creates a tool session that prompts on stdin for sensitive or tainted actions.
+// newToolSession creates a tool session with approval, rejection and correction on stdin.
 func newToolSession(wd string, scanner *bufio.Scanner) *tools.Session {
 	return &tools.Session{
 		ProjectRoot: wd,
-		Approve: func(action, target string, tainted bool) bool {
-			if tainted {
-				fmt.Println(styleError("Warning: session has read untrusted data. Review what the model is trying to do before approving."))
-			}
-
-			safeAction := sanitizeDisplay(action)
-			safeTarget := sanitizeDisplay(target)
-
-			if strings.Contains(safeTarget, "\n") {
-				fmt.Printf("%s %s:\n", styleTool("Approval required:"), safeAction)
-
-				for line := range strings.SplitSeq(safeTarget, "\n") {
-					fmt.Println("  " + line)
-				}
-
-				fmt.Print("Approve? [y/N]: ")
-			} else {
-				fmt.Printf("%s %s (%s) [y/N]: ", styleTool("Approval required:"), safeAction, safeTarget)
-			}
-
-			if !scanner.Scan() {
-				return false
-			}
-
-			ans := strings.TrimSpace(strings.ToLower(scanner.Text()))
-
-			return ans == "y" || ans == "yes"
+		Prompt: func(req tools.PermissionRequest) tools.ApprovalResponse {
+			return promptPermission(scanner, req)
 		},
 	}
+}
+
+// promptPermission keeps the rejected command blocked while collecting feedback for the model.
+func promptPermission(scanner *bufio.Scanner, req tools.PermissionRequest) tools.ApprovalResponse {
+	if req.Tainted {
+		fmt.Println(styleError("Warning: session has read untrusted data. Review the request before approving."))
+	}
+
+	fmt.Printf("%s %s\n", styleTool("Approval required:"), sanitizeDisplay(req.Action))
+	fmt.Println("  " + sanitizeDisplay(req.Target))
+
+	if req.Directory != "" {
+		fmt.Println("Directory:", sanitizeDisplay(req.Directory))
+	}
+
+	fmt.Println("Reason:", sanitizeDisplay(req.Reason))
+
+	if req.Scope != "" && !req.Tainted && req.Tool == "run_command" {
+		fmt.Println("Session scope:", sanitizeDisplay(req.Scope))
+		fmt.Println("[a] Approve this command type for this session")
+	} else if req.Tool == "run_command" {
+		fmt.Println("[a] Approve this command (fresh approval required next time)")
+	} else {
+		fmt.Println("[a] Approve this action (fresh approval required next time)")
+	}
+
+	fmt.Print("[r] Reject  [f] Reject with feedback\nChoice [r]: ")
+
+	if !scanner.Scan() {
+		return tools.ApprovalResponse{}
+	}
+
+	switch strings.ToLower(strings.TrimSpace(scanner.Text())) {
+	case "a":
+		return tools.ApprovalResponse{Approved: true}
+	case "f":
+		fmt.Print("Feedback for the model: ")
+
+		if scanner.Scan() {
+			return tools.ApprovalResponse{Feedback: scanner.Text()}
+		}
+	}
+
+	return tools.ApprovalResponse{}
 }

@@ -174,7 +174,7 @@ func (r *Runner) RunPrompt(ctx context.Context, prompt string, hooks TurnHooks) 
 				hooks.OnToolStart(tc.Function.Name, tc.Function.Arguments)
 			}
 
-			toolOutput := r.executeToolCall(turn, tc)
+			toolOutput := r.executeToolCall(ctx, turn, tc)
 
 			r.PersistTaintState()
 
@@ -191,8 +191,20 @@ func (r *Runner) RunPrompt(ctx context.Context, prompt string, hooks TurnHooks) 
 	}
 }
 
-func (r *Runner) executeToolCall(turn int, tc llm.ToolCall) string {
+func (r *Runner) executeToolCall(ctx context.Context, turn int, tc llm.ToolCall) string {
 	prevOnApproval := r.toolSession.OnApproval
+	prevOnPermission := r.toolSession.OnPermission
+	r.toolSession.OnPermission = func(event tools.PermissionEvent) {
+		r.recordEvent(threads.EventToolPermission, struct {
+			Turn       int    `json:"turn"`
+			ToolCallID string `json:"tool_call_id"`
+			tools.PermissionEvent
+		}{turn, tc.ID, event})
+
+		if prevOnPermission != nil {
+			prevOnPermission(event)
+		}
+	}
 	r.toolSession.OnApproval = func(action, target string, tainted, approved bool) {
 		r.recordEvent(threads.EventToolApproval, toolApprovalData{
 			Turn:       turn,
@@ -211,10 +223,11 @@ func (r *Runner) executeToolCall(turn int, tc llm.ToolCall) string {
 
 	defer func() {
 		r.toolSession.OnApproval = prevOnApproval
+		r.toolSession.OnPermission = prevOnPermission
 	}()
 
 	start := time.Now()
-	output := tools.ExecuteWithSession(r.toolSession, tc.Function.Name, tc.Function.Arguments)
+	output := tools.ExecuteWithContext(ctx, r.toolSession, tc.Function.Name, tc.Function.Arguments)
 	durationMS := time.Since(start).Milliseconds()
 
 	r.recordEvent(threads.EventToolResult, toolResultData{
@@ -235,6 +248,7 @@ func (r *Runner) Reset(name string) {
 	r.eventSeq = 0
 	r.conversation = []llm.Message{{Role: "system", Content: config.DefaultSystemPrompt}}
 	r.toolSession.Tainted = false
+	r.toolSession.ClearGrants()
 }
 
 // LoadThread loads a saved thread from store and folds its event log into conversation state.
@@ -255,6 +269,7 @@ func (r *Runner) LoadThread(id string) (*threads.Metadata, error) {
 	r.eventSeq = lastSeq
 	r.conversation = loaded
 	r.toolSession.Tainted = meta.Tainted || tainted
+	r.toolSession.ClearGrants()
 
 	return meta, nil
 }

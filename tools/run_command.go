@@ -1,0 +1,115 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+
+	"github.com/therealshek/enma-harness/config"
+)
+
+// RunCommandTool executes Bash commands through session policy and a fixed sandbox.
+type RunCommandTool struct{}
+
+type runCommandArgs struct {
+	Command string `json:"command"`
+	Cwd     string `json:"cwd"`
+}
+
+type commandResult struct {
+	Output    string `json:"output"`
+	ExitCode  int    `json:"exit_code"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Error     string `json:"error,omitempty"`
+	Tainted   bool   `json:"tainted,omitempty"`
+}
+
+func (*RunCommandTool) Name() string { return "run_command" }
+
+func (*RunCommandTool) Description() string {
+	return "Run a Bash command inside a Linux sandbox with no network, a clean environment, and a timeout. Use relative project paths or /workspace; host paths are not mounted. Sensitive paths are restricted. cwd defaults to the project root. Destructive and uncertain commands require approval."
+}
+
+func (*RunCommandTool) Parameters() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"command": map[string]any{"type": "string", "description": "Bash command to execute."},
+			"cwd":     map[string]any{"type": "string", "description": "Working directory inside the project, relative to its root."},
+		},
+		"required":             []string{"command"},
+		"additionalProperties": false,
+	}
+}
+
+// Run uses the same policy boundary as model-originated calls, even for direct callers.
+func (*RunCommandTool) Run(rawArgs string) (string, error) {
+	root, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("get project directory: %w", err)
+	}
+
+	return (&Session{ProjectRoot: root}).runCommand(context.Background(), rawArgs), nil
+}
+
+// runCommand validates and authorizes an immutable request before launching a subprocess.
+func (s *Session) runCommand(ctx context.Context, rawArgs string) string {
+	var args runCommandArgs
+
+	decoder := json.NewDecoder(strings.NewReader(rawArgs))
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(&args); err != nil {
+		return "error: bad arguments: " + err.Error()
+	}
+
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return "error: expected exactly one argument object"
+	}
+
+	if strings.TrimSpace(args.Command) == "" || len(args.Command) > config.RunCommandMaxBytes || strings.ContainsRune(args.Command, 0) {
+		return "error: command is empty, contains NUL, or exceeds the configured size limit"
+	}
+
+	root, dir, err := commandDirectory(s.ProjectRoot, args.Cwd)
+	if err != nil {
+		return "error: " + err.Error()
+	}
+
+	request := analyzeCommand(args.Command, root, dir, s.Tainted)
+	if approved, denial := s.authorize(request); !approved {
+		return denial
+	}
+
+	if err := ctx.Err(); err != nil {
+		return "error: " + err.Error()
+	}
+
+	result := runSandbox(ctx, root, dir, args.Command)
+	s.Tainted = s.Tainted || result.Tainted
+	encoded, _ := json.Marshal(result)
+
+	return string(encoded)
+}
+
+// commandOutput drains both streams without retaining more than the configured limit.
+type commandOutput struct {
+	mu        sync.Mutex
+	data      []byte
+	truncated bool
+}
+
+func (o *commandOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+
+	remaining := config.RunOutputMaxBytes - len(o.data)
+	o.data = append(o.data, p[:min(len(p), remaining)]...)
+	o.truncated = o.truncated || len(p) > remaining
+
+	return len(p), nil
+}
