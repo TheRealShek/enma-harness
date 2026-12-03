@@ -29,29 +29,44 @@ The path lists for security checks live here too: `AlwaysSensitive` (`.git`, `.v
 
 ## 2. Local tools and security gates (`tools/`)
 
-The model can't touch your disk on its own. It asks the harness to run one of four tools registered in `tools.All`:
+The model can't touch your disk on its own. It asks the harness to run a tool registered in `tools.All`:
 
 - `read_file` reads UTF-8 line slices capped by `ReadFileMaxLines` and `ReadFileMaxBytes` (8% of `MaxContextTokens * 4`, using roughly four bytes per token).
 - `list_files` paginates directory entries capped by `ListFilesMaxEntries`, marking folders with `/`.
 - `edit_file` replaces one exact substring in an existing file via `atomicWriteFile` (temp file, `Sync`, `Chmod`, `Rename`).
 - `write_file` creates new UTF-8 files and missing parent folders. It refuses to overwrite an existing file unless `overwrite: true` is passed.
+- `run_command` analyzes Bash syntax, evaluates permissions, and executes inside a fixed Linux sandbox.
 
 Why doesn't the CLI call `Run` directly? Because a model can ask to edit `.git/hooks` or follow hidden instructions inside an untrusted file. Every tool call goes through `ExecuteWithSession` instead.
 
 Before a tool runs, `resolveRealPath` walks up to the nearest existing parent folder and runs `filepath.EvalSymlinks`. That stops a symlink inside the repo from hiding a real target outside it. Then `requiredApproval` enforces these rules in Go code:
 
-1. Writes to `~/.enma` or `AlwaysSensitive` repo paths always ask `[y/N]`. Reads, lists, and writes on `SecretPaths` always ask `[y/N]`.
-2. Outside-project reads and writes ask `[y/N]`, except reads and listings inside `/usr`, `GOROOT`, or `GOMODCACHE`. The allowlist checks resolved paths with `filepath.Rel`. Approved reads outside the allowlist taint the session.
+1. Writes to `~/.enma` or `AlwaysSensitive` repo paths always ask. Reads, lists, and writes on `SecretPaths` always ask. The CLI offers approval, rejection, or rejection with feedback; file approvals are never remembered.
+2. Outside-project reads and writes ask, except reads and listings inside `/usr`, `GOROOT`, or `GOMODCACHE`. The allowlist checks resolved paths with `filepath.Rel`. Approved reads outside the allowlist taint the session.
 3. Reading or listing inside `untrusted/` taints the session. `read_file` wraps each returned slice in `<untrusted_data>` tags. All writes in a tainted session require approval.
 
 The read allowlist trusts system files and cached Go dependencies. Those dependencies can contain third-party text, so being allowlisted does not establish that their contents are trustworthy.
+
+### Command execution
+
+`tools.ExecuteWithContext` passes cancellation from `Runner` into `run_command`. Its arguments are `command` and optional `cwd`, confined to the resolved project root. `command_policy.go` parses Bash with `mvdan.cc/sh/v3/syntax` and applies Allow/Ask/Deny before considering a session grant. The parser exposes syntax; policy interprets executable names, options, and targets. It cannot establish the behavior of scripts, interpreters, build hooks, or dynamically expanded commands.
+
+Literal inspection commands with recognized flags allow automatically. Eligible `go test/vet/build` and `git status/diff/log` requests ask once per session for a command type with identical flags and working directory; package or path targets may vary. Other commands, assignments, redirects, expansions, compound syntax, destructive commands, and tainted sessions require fresh approval. Known root-deletion and host administration requests deny without prompting. These rules and limits live in `config/config.go`.
+
+The CLI has exactly three choices: Approve, Reject, and Reject with feedback. When a grant is available it displays the scope and remembers approval in memory. Otherwise it states that approval only covers the current request. Rejection with feedback returns the correction in the tool result without executing. Every replacement request is evaluated again. Grants clear on `/new` and `/resume` and are never reconstructed from event history. Headless Ask requests deny unless the caller supplies the structured approval callback; legacy file-tool eval approvals cannot authorize commands.
+
+`sandbox_linux.go` uses Bubblewrap mount, PID, and network namespaces, drops capabilities, disables nested user namespaces, and starts Bash without startup files. Only configured runtime paths and the project are mounted. The project appears writable at `/workspace`; home and `/tmp` are private. Existing secret and credential paths are masked, existing sensitive metadata is read-only, and hard links, special files, and protected symlinks block startup. Exposing an `untrusted` path conservatively taints the session after execution. The command receives no host environment, agent sockets, or open application descriptors. Network is disabled; model HTTP traffic remains in the parent harness.
+
+The supervisor enforces a timeout, bounded combined output, cancellation, and child cleanup. Output is returned with exit status, truncation, and execution errors. Sandbox setup failures block execution with no fallback. Programs, libraries, and dependencies outside the mounted runtime/project are unavailable; network downloads and nested sandbox execution are unsupported.
+
+This is an initial profile, not complete credential or hostile-workload isolation. It protects paths present at startup; opaque approved programs may create new sensitive paths or execute destructive code inside the writable project. Concurrent host changes can race mount preparation. Arbitrarily named secrets inside readable project files remain readable. There are no CPU, memory, disk, or process-count quotas and no rollback. Further sandbox hardening and optional network/credential grants are separate work.
 
 ## 3. Thread storage (`threads/`)
 
 When `InMemoryOnly` is false, `threads.Store` saves each conversation under `~/.enma/threads/<YYYYMMDD-HHMMSS-hex>/`:
 
 - `meta.json` holds `id`, `name`, `project_root`, `model`, `tainted`, and timestamps, written atomically.
-- `events.jsonl` appends one JSON `Event` per line (`thread.started`, `user.message`, `llm.response`, `llm.error`, `tool.approval`, `tool.result`) with zero duplicate message snapshots. On load, a truncated trailing line from a crash is ignored instead of breaking the whole thread, and `foldEvents` reconstructs `[]Message` and `Tainted` for `/resume`.
+- `events.jsonl` appends one JSON `Event` per line (`thread.started`, `user.message`, `llm.response`, `llm.error`, `tool.approval`, `tool.permission`, `tool.result`) with zero duplicate message snapshots. `tool.permission` records command policy decisions, grant reuse, and feedback. On load, a truncated trailing line from a crash is ignored instead of breaking the whole thread, and `foldEvents` reconstructs `[]Message` and `Tainted` for `/resume`.
 
 Keeping `meta.json` separate from `events.jsonl` lets `/rename` and taint updates happen without rewriting event history. Resuming a thread restores both `conversation` and `Session.Tainted`.
 

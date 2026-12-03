@@ -10,6 +10,7 @@ Enma Harness is a minimal Go CLI agent harness that streams model responses, tra
 - Keep all model API integrations OpenAI API compatible.
 - Keep all configuration, prompts, and limits centralized in `config/config.go` so every package reads from one source of truth.
 - Keep `README.md`, `docs/architecture.md`, and `docs/evals.md` updated when behavior, architecture, or eval tasks change, keeping them concise and free of bloat.
+- Keep `docs/tools.md` updated whenever tools are added, removed, or changed, including their inputs, permissions, execution flow, limits, and results.
 - Keep test files minimal and focused; do not bloat tests.
 
 ## Repository Structure

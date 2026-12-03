@@ -1,0 +1,152 @@
+# Tool flows
+
+Enma exposes five tools to the model. Each diagram follows a request from the model through permission checks and execution, then back to the model with a result. These are approximate flows of the current implementation, not proposed behavior.
+
+## How to read the diagrams
+
+The harness executes tool calls sequentially through `tools.ExecuteWithContext`. It records results and available permission events, persists session taint, and adds each result to the conversation. After processing the response's tool calls, it asks the model for its next response. The model can request another tool or finish its answer.
+
+For file tools, relative paths resolve against the project root. Permission checks inspect the real target, including symlinks and the nearest existing parent of a new path. Secret access, sensitive writes, and access outside the project can require approval. Reads under the configured system and Go dependency allowlist are exempt from outside-project approval. All file writes require approval when the session is tainted.
+
+When a request asks for approval, the CLI offers **Approve**, **Reject**, or **Reject with feedback**. It warns if the session has read untrusted data. Rejection prevents execution. Feedback travels back to the model in the rejected tool's result. File approvals cover only that request. Eligible command approvals can cover a command type for the session, and the CLI displays that scope. Headless requests requiring approval reject unless an appropriate approval callback is supplied.
+
+Any argument, validation, or I/O failure returns an error through the same result path. The diagrams group these failures rather than drawing an arrow from every operation. Limits and policy lists come from `config/config.go`.
+
+## `read_file`
+
+**Purpose:** Read a slice of a UTF-8 file. **Inputs:** required `path`, optional `offset` (first line is 1) and `limit`.
+
+```mermaid
+flowchart TD
+    M["Model requests read_file"] --> P["Resolve path and inspect real target"]
+    P --> G{"Permission required?"}
+    G -->|No| V["Validate arguments and file; read UTF-8 content"]
+    G -->|Yes| A{"User approves?"}
+    A -->|Yes| V
+    A -->|Reject or feedback| D["Return rejection, including any feedback"]
+    V --> S["Validate offset; select lines within requested limit and output caps"]
+    S --> T["Update taint; wrap untrusted-path text in untrusted_data tags"]
+    T --> R["Return text and any continuation notice"]
+    D --> N["Harness records result; model chooses next action"]
+    R --> N
+    N -.->|Another read needed| M
+```
+
+The default offset is 1. A positive `limit` requests fewer lines; otherwise configured caps apply. Output is capped at 500 lines and `ReadFileMaxBytes`, currently derived from the context budget. The implementation reads the whole file before selecting the output, so this is an output cap, not a file-read memory cap. A first line exceeding the byte cap returns a notice instead of partial text.
+
+Successful access under an `untrusted` path taints the session and wraps returned text. An approved read outside the project and outside the read allowlist also taints the session, without the path-based wrapper. Missing files, directories, invalid UTF-8, and offsets beyond the file return errors.
+
+## `list_files`
+
+**Purpose:** List one directory, without recursion. **Inputs:** optional `path` (default `.`), `offset` (default 1), and `limit`.
+
+```mermaid
+flowchart TD
+    M["Model requests list_files"] --> P["Resolve directory path and inspect real target"]
+    P --> G{"Permission required?"}
+    G -->|No| V["Validate arguments and directory"]
+    G -->|Yes| A{"User approves?"}
+    A -->|Yes| V
+    A -->|Reject or feedback| D["Return rejection, including any feedback"]
+    V --> L["Read name-sorted entries; validate offset"]
+    L --> S["Select requested page, capped at 100 entries; suffix directories with / "]
+    S --> T["Update taint for untrusted or non-allowlisted outside access"]
+    T --> R["Return names and any continuation notice"]
+    D --> N["Harness records result; model chooses next action"]
+    R --> N
+    N -.->|Another page needed| M
+```
+
+An empty directory returns empty output. A positive `limit` can request a smaller page. The tool reads the full directory entry list before pagination. Missing directories, file paths, and invalid offsets return errors. Listing an untrusted directory taints the session, but does not add the text wrapper used by `read_file`.
+
+## `edit_file`
+
+**Purpose:** Replace one exact occurrence of text in an existing file. **Inputs:** required `path`, `target`, and `replacement`. An empty replacement deletes the matched text.
+
+```mermaid
+flowchart TD
+    M["Model requests edit_file"] --> P["Resolve path and check sensitive, outside-project and taint rules"]
+    P --> G{"Permission required?"}
+    G -->|No| V["Validate arguments; read existing regular UTF-8 file"]
+    G -->|Yes| A{"User approves?"}
+    A -->|Yes| V
+    A -->|Reject or feedback| D["Return rejection, including any feedback"]
+    V --> E{"File empty?"}
+    E -->|Yes| B["Require empty target; use replacement as new content"]
+    E -->|No| C["Require nonempty target matching exactly once; replace it"]
+    B --> W["Write temp file, sync, preserve permissions, rename into place"]
+    C --> W
+    W --> T["Update taint if the target is under an untrusted path"]
+    T --> R["Return edit confirmation"]
+    D --> N["Harness records result; model chooses next action"]
+    R --> N
+    N -.->|Another edit needed| M
+```
+
+No match or multiple matches returns an error without editing. A whitespace-only mismatch can produce a diagnostic hint, but the tool never performs a fuzzy replacement. It uses the shared atomic-write helper to replace the file through a temporary file in the same directory.
+
+## `write_file`
+
+**Purpose:** Create a UTF-8 file, optionally replacing an existing file. **Inputs:** required `path` and `content`, optional `overwrite` (default `false`).
+
+```mermaid
+flowchart TD
+    M["Model requests write_file"] --> P["Resolve path and check sensitive, outside-project and taint rules"]
+    P --> G{"Permission required?"}
+    G -->|No| V["Validate arguments and UTF-8 content"]
+    G -->|Yes| A{"User approves?"}
+    A -->|Yes| V
+    A -->|Reject or feedback| D["Return rejection, including any feedback"]
+    V --> E{"Target exists?"}
+    E -->|No| B["Use default file permissions"]
+    E -->|Yes| C["Require a regular file and overwrite=true; preserve permissions"]
+    B --> F["Create missing parent directories"]
+    C --> F
+    F --> W["Write temp file, sync, set permissions, rename into place"]
+    W --> T["Update taint if the target is under an untrusted path"]
+    T --> R["Return write confirmation and byte count"]
+    D --> N["Harness records result; model chooses next action"]
+    R --> N
+    N -.->|Another write needed| M
+```
+
+Existing targets require explicit `overwrite: true`, even after permission approval. Symlink and other non-regular existing targets are refused. New files receive mode `0644`; missing parent directories request `0755`, subject to the process umask. The shared atomic-write helper applies the final file permissions with `Chmod` before renaming and preserves the mode of an overwritten file.
+
+## `run_command`
+
+**Purpose:** Execute a Bash command inside the mandatory Linux sandbox. **Inputs:** required `command`, optional `cwd` (default project root).
+
+```mermaid
+flowchart TD
+    M["Model requests run_command"] --> V["Validate arguments and size; resolve cwd inside project"]
+    V --> S["Parse Bash AST; inspect commands, flags, targets and nested syntax"]
+    S --> P{"Policy decision?"}
+    P -->|Deny| D["Return policy denial; do not execute"]
+    P -->|Allow| B["Prepare fixed Bubblewrap sandbox"]
+    P -->|Ask| G{"Matching eligible session grant?"}
+    G -->|Yes| B
+    G -->|No| A{"User choice?"}
+    A -->|Approve| K["Remember scope if eligible; otherwise approve only this request"]
+    K --> B
+    A -->|Reject| R["Return rejection"]
+    A -->|Reject with feedback| F["Return rejection and correction to model"]
+    B --> H{"Sandbox ready?"}
+    H -->|No| E["Return failure; no unrestricted fallback"]
+    H -->|Yes| X["Run Bash with timeout, cancellation and bounded combined output"]
+    X --> O["Collect exit status and output; clean up children; update taint"]
+    O --> J["Return JSON result"]
+    D --> N["Harness records result; model chooses next action"]
+    R --> N
+    F --> N
+    E --> N
+    J --> N
+    N -.->|Retry or corrected command| M
+```
+
+The AST provides structure; policy determines permission. Recognized literal inspection commands and command-specific flags can allow automatically. Invalid syntax and known forbidden operations deny. Assignments, expansions, redirects, compound syntax, destructive commands, and tainted sessions require fresh approval unless a mandatory denial applies first. For example, `rm file.txt` asks, while `rm -rf .` denies. The parser cannot determine every action performed by scripts, interpreters, or build hooks.
+
+Eligible Go and Git command types can receive session grants with the same flags and working directory while package or path targets vary. Every new request is analyzed before a grant is considered. Grants expire on exit, `/new`, or `/resume`; they are not restored from logs. A rejected request never executes, and a corrected request passes through the whole flow again.
+
+The sandbox mounts the writable project at `/workspace` and configured runtime paths read-only. It uses private home and temporary directories, a clean environment, and no network. Existing secret paths are masked and existing sensitive metadata is read-only. Exposing an `untrusted` path conservatively taints the session after execution. Defaults are a 30-second execution timeout, a 16 KiB command limit, and 32 KiB of retained combined stdout/stderr. Results include `output`, `exit_code`, and optional `truncated`, `error`, and `tainted` fields; early validation and permission failures return error text.
+
+This initial profile has no rollback or CPU, memory, disk, or process-count quotas. Opaque approved programs can still modify the writable project and create new sensitive paths. See `docs/architecture.md` for the sandbox's remaining limits.

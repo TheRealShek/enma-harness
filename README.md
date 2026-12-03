@@ -1,30 +1,26 @@
 # Enma Harness
 
-Enma Harness is a small Go CLI agent that talks to any OpenAI-compatible chat completions server, runs local file tools behind taint and approval gates, and saves named threads under `~/.enma/threads/`.
-
-`config/config.go` currently defaults to `qwen35-4b-32k` on Ollama (`http://localhost:11434/v1/chat/completions`) and a `32,768`-token context window for local testing. Those defaults are temporary and can be swapped for any OpenAI-compatible model and context size.
+Enma Harness is a Go CLI agent with local file tools, sandboxed Bash commands, and resumable conversations.
 
 ## Getting started
 
-Make sure Go and an OpenAI-compatible server are running (check `config/config.go` for the current endpoint and model defaults), then start the CLI:
+Install Go and start an OpenAI-compatible chat completions server. The default backend is local Ollama with `qwen35-4b-32k`. Set the endpoint and model in [config/config.go](config/config.go).
 
 ```bash
 go run .
 ```
 
-At the `You:` prompt, type a prompt or use a slash command:
+Enter a request at the `You:` prompt. Threads are saved under `~/.enma/threads/`.
 
-- `/threads [page]` lists saved threads for the current directory (10 per page).
-- `/resume [name-or-id]` resumes a saved thread, or opens the paginated picker.
-- `/rename <name>` sets or updates the current thread's name.
+- `/threads [page]` lists saved threads for the current directory.
+- `/resume [name-or-id]` resumes a thread or opens the thread picker.
+- `/rename <name>` renames the current thread.
 - `/new [name]` starts a fresh thread.
 
-Run the test suite with:
+## Testing and docs
 
-```bash
-go test -race ./...
-```
+Run `go test -race ./...`. Shell execution and its integration tests require Linux, Bash, Bubblewrap (`bwrap`), and unprivileged user namespaces.
 
-## Architecture & Evals
-
-See [docs/architecture.md](docs/architecture.md) for how `config`, `llm`, `threads`, `tools`, `harness`, and `cli` fit together, and [docs/evals.md](docs/evals.md) for running benchmarks against the linked [enma-evals](https://github.com/TheRealShek/enma-evals) suite.
+- [Tools](docs/tools.md) covers tool flows and approvals.
+- [Architecture](docs/architecture.md) explains the harness and sandbox limits.
+- [Evals](docs/evals.md) explains how to run benchmarks.
