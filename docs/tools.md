@@ -18,7 +18,7 @@ Any argument, validation, or I/O failure returns an error through the same resul
 
 ```mermaid
 flowchart TD
-    M["Model requests read_file"] --> P["Resolve path and inspect real target"]
+    M["Model requests read_file"] --> P["Resolve path, display label, and real target"]
     P --> G{"Permission required?"}
     G -->|No| V["Validate arguments and file; read UTF-8 content"]
     G -->|Yes| A{"User approves?"}
@@ -26,7 +26,7 @@ flowchart TD
     A -->|Reject or feedback| D["Return rejection, including any feedback"]
     V --> S["Validate offset; select lines within requested limit and output caps"]
     S --> T["Update taint; wrap untrusted-path text in untrusted_data tags"]
-    T --> R["Return text and any continuation notice"]
+    T --> R["Return Read header, text, and any continuation notice"]
     D --> N["Harness records result; model chooses next action"]
     R --> N
     N -.->|Another read needed| M
@@ -42,7 +42,7 @@ Successful access under an `untrusted` path taints the session and wraps returne
 
 ```mermaid
 flowchart TD
-    M["Model requests list_files"] --> P["Resolve directory path and inspect real target"]
+    M["Model requests list_files"] --> P["Resolve directory path, display label, and real target"]
     P --> G{"Permission required?"}
     G -->|No| V["Validate arguments and directory"]
     G -->|Yes| A{"User approves?"}
@@ -51,7 +51,7 @@ flowchart TD
     V --> L["Read name-sorted entries; validate offset"]
     L --> S["Select requested page, capped at 100 entries; suffix directories with / "]
     S --> T["Update taint for untrusted or non-allowlisted outside access"]
-    T --> R["Return names and any continuation notice"]
+    T --> R["Return List header, names, and any continuation notice"]
     D --> N["Harness records result; model chooses next action"]
     R --> N
     N -.->|Another page needed| M
