@@ -26,13 +26,14 @@ type Tool interface {
 
 // Session tracks the project root, taint state, and approval callbacks for tool calls.
 type Session struct {
-	ProjectRoot  string
-	Tainted      bool
-	Approve      func(action, target string, tainted bool) bool
-	OnApproval   func(action, target string, tainted, approved bool)
-	Prompt       func(PermissionRequest) ApprovalResponse
-	OnPermission func(PermissionEvent)
-	grants       map[string]bool
+	ProjectRoot   string
+	Tainted       bool
+	DisableGrants bool
+	Approve       func(action, target string, tainted bool) bool
+	OnApproval    func(action, target string, tainted, approved bool)
+	Prompt        func(PermissionRequest) ApprovalResponse
+	OnPermission  func(PermissionEvent)
+	grants        map[string]bool
 }
 
 // All lists every active tool available in the harness.

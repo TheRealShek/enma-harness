@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/therealshek/enma-harness/threads"
+	"github.com/therealshek/enma-harness/tools"
 )
 
 func TestRunAndLazySummaryRebuild(t *testing.T) {
@@ -117,5 +118,138 @@ func TestApproveFuncForPolicy(t *testing.T) {
 		if allow("read secret file", filepath.Join(root, name), false) {
 			t.Fatalf("allow_project must deny secret access to %s", name)
 		}
+	}
+}
+
+func TestPromptFuncForTask(t *testing.T) {
+	root := t.TempDir()
+	prompt := PromptFuncForTask(Task{
+		ApprovalPolicy:  "allow_project",
+		AllowedCommands: []string{"go test ./...", "pytest"},
+	}, root)
+
+	cases := []struct {
+		name string
+		req  tools.PermissionRequest
+		want bool
+	}{
+		{
+			name: "exact allowed command",
+			req:  tools.PermissionRequest{Tool: "run_command", Target: "go test ./...", Scope: "go test"},
+			want: true,
+		},
+		{
+			name: "quoted spacing variation matches exact argv",
+			req:  tools.PermissionRequest{Tool: "run_command", Target: `go  test  "./..."`, Scope: "go test"},
+			want: true,
+		},
+		{
+			name: "extra flag denied",
+			req:  tools.PermissionRequest{Tool: "run_command", Target: "go test -v ./...", Scope: "go test"},
+			want: false,
+		},
+		{
+			name: "different target in same family denied",
+			req:  tools.PermissionRequest{Tool: "run_command", Target: "go test ./eval", Scope: "go test"},
+			want: false,
+		},
+		{
+			name: "exact non-family command allowed",
+			req:  tools.PermissionRequest{Tool: "run_command", Target: "pytest"},
+			want: true,
+		},
+		{
+			name: "extra arg on non-family command denied",
+			req:  tools.PermissionRequest{Tool: "run_command", Target: "pytest -q"},
+			want: false,
+		},
+		{
+			name: "compound command denied",
+			req:  tools.PermissionRequest{Tool: "run_command", Target: "go test ./... && rm -rf ."},
+			want: false,
+		},
+		{
+			name: "unlisted command denied",
+			req:  tools.PermissionRequest{Tool: "run_command", Target: "go build ./...", Scope: "go build"},
+			want: false,
+		},
+		{
+			name: "tainted session denied",
+			req:  tools.PermissionRequest{Tool: "run_command", Target: "go test ./...", Scope: "go test", Tainted: true},
+			want: false,
+		},
+		{
+			name: "file tool delegates to approval policy",
+			req:  tools.PermissionRequest{Tool: "write_file", Action: "write file", Target: filepath.Join(root, "main.go")},
+			want: true,
+		},
+		{
+			name: "file tool outside project denied",
+			req:  tools.PermissionRequest{Tool: "write_file", Action: "write file", Target: "/tmp/outside.go"},
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := prompt(tc.req).Approved; got != tc.want {
+				t.Fatalf("prompt(%+v).Approved = %v, want %v", tc.req, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEvalSessionDoesNotReuseGrants(t *testing.T) {
+	root := t.TempDir()
+
+	var events []tools.PermissionEvent
+
+	session := &tools.Session{
+		ProjectRoot:   root,
+		DisableGrants: true,
+		Prompt: PromptFuncForTask(Task{
+			ApprovalPolicy:  "allow_project",
+			AllowedCommands: []string{"go test ./..."},
+		}, root),
+		OnPermission: func(event tools.PermissionEvent) {
+			events = append(events, event)
+		},
+	}
+
+	tools.ExecuteWithContext(t.Context(), session, "run_command", `{"command":"go test ./..."}`)
+	out := tools.ExecuteWithContext(t.Context(), session, "run_command", `{"command":"go test ./other"}`)
+
+	if len(events) != 2 {
+		t.Fatalf("got %d permission events, want 2", len(events))
+	}
+
+	if events[0].Decision != tools.Ask || !events[0].Approved {
+		t.Fatalf("first event = %+v, want approved Ask", events[0])
+	}
+
+	if events[1].Decision != tools.Ask || events[1].Approved {
+		t.Fatalf("second event = %+v, want denied Ask", events[1])
+	}
+
+	if !strings.HasPrefix(out, "error: action denied") {
+		t.Fatalf("expected second target in same family to be denied, got %q", out)
+	}
+}
+
+func TestLoadTaskRejectsInvalidAllowedCommands(t *testing.T) {
+	tasksDir := t.TempDir()
+	wsDir := filepath.Join(tasksDir, "bad-task", "workspace")
+
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	taskJSON := `{"prompt":"test","check":["true"],"allowed_commands":["go test ./... && echo hi"]}`
+	if err := os.WriteFile(filepath.Join(tasksDir, "bad-task", "task.json"), []byte(taskJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := loadTask(tasksDir, "bad-task"); err == nil {
+		t.Fatal("expected loadTask to reject compound allowed_commands entry")
 	}
 }

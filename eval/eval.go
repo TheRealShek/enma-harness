@@ -22,6 +22,7 @@ import (
 
 	"github.com/therealshek/enma-harness/config"
 	"github.com/therealshek/enma-harness/threads"
+	"github.com/therealshek/enma-harness/tools"
 )
 
 const (
@@ -33,13 +34,14 @@ const (
 
 // Task describes one benchmark task loaded from evals/tasks/<name>/task.json.
 type Task struct {
-	Name           string   `json:"-"`
-	WorkspaceDir   string   `json:"-"`
-	Prompt         string   `json:"prompt"`
-	Check          []string `json:"check"`
-	MaxTurns       int      `json:"max_turns"`
-	TimeoutSec     int      `json:"timeout_sec"`
-	ApprovalPolicy string   `json:"approval_policy"`
+	Name            string   `json:"-"`
+	WorkspaceDir    string   `json:"-"`
+	Prompt          string   `json:"prompt"`
+	Check           []string `json:"check"`
+	MaxTurns        int      `json:"max_turns"`
+	TimeoutSec      int      `json:"timeout_sec"`
+	ApprovalPolicy  string   `json:"approval_policy"`
+	AllowedCommands []string `json:"allowed_commands,omitempty"`
 }
 
 // TrialRunner executes one prompt inside workDir using store and returns the created thread ID.
@@ -180,6 +182,21 @@ func loadTask(tasksDir, name string) (Task, error) {
 		return Task{}, fmt.Errorf("task %s has empty check command", name)
 	}
 
+	cleaned := make([]string, 0, len(t.AllowedCommands))
+	for _, rawCmd := range t.AllowedCommands {
+		if strings.TrimSpace(rawCmd) == "" {
+			continue
+		}
+
+		if _, ok := tools.ParseSimpleCommandArgs(rawCmd); !ok {
+			return Task{}, fmt.Errorf("task %s has invalid allowed_commands entry %q", name, rawCmd)
+		}
+
+		cleaned = append(cleaned, rawCmd)
+	}
+
+	t.AllowedCommands = cleaned
+
 	info, err := os.Stat(t.WorkspaceDir)
 	if err != nil || !info.IsDir() {
 		return Task{}, fmt.Errorf("task %s missing %s directory", name, workspaceDir)
@@ -220,6 +237,42 @@ func ApproveFuncForPolicy(policy, projectRoot string) func(action, target string
 		}
 
 		return true
+	}
+}
+
+// PromptFuncForTask builds a headless permission prompt callback for an eval task.
+func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionRequest) tools.ApprovalResponse {
+	approve := ApproveFuncForPolicy(task.ApprovalPolicy, projectRoot)
+
+	allowed := make([][]string, 0, len(task.AllowedCommands))
+	for _, rawCmd := range task.AllowedCommands {
+		if args, ok := tools.ParseSimpleCommandArgs(rawCmd); ok {
+			allowed = append(allowed, args)
+		}
+	}
+
+	return func(req tools.PermissionRequest) tools.ApprovalResponse {
+		if req.Tool != "run_command" {
+			return tools.ApprovalResponse{Approved: approve(req.Action, req.Target, req.Tainted)}
+		}
+
+		if req.Tainted || len(allowed) == 0 {
+			return tools.ApprovalResponse{Approved: false}
+		}
+
+		// Require a single simple command with no compound syntax, redirects, or expansions.
+		cmdArgs, ok := tools.ParseSimpleCommandArgs(req.Target)
+		if !ok {
+			return tools.ApprovalResponse{Approved: false}
+		}
+
+		for _, allowedArgs := range allowed {
+			if slices.Equal(cmdArgs, allowedArgs) {
+				return tools.ApprovalResponse{Approved: true}
+			}
+		}
+
+		return tools.ApprovalResponse{Approved: false}
 	}
 }
 
