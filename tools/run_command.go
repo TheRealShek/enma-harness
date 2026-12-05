@@ -31,7 +31,7 @@ type commandResult struct {
 func (*RunCommandTool) Name() string { return "run_command" }
 
 func (*RunCommandTool) Description() string {
-	return "Run a Bash command inside a Linux sandbox with no network, a clean environment, and a timeout. Use relative project paths or /workspace; host paths are not mounted. Sensitive paths are restricted. cwd defaults to the project root. Destructive and uncertain commands require approval."
+	return "Run a Bash command inside a Linux sandbox with no network, a clean environment, and a timeout. Inside this sandbox, the project root is mounted at /workspace (use project-relative paths for other tools); host paths are not mounted. Sensitive paths are restricted. cwd defaults to the project root. Quote globs like rg --files -g '*_test.go' so the shell passes them literally. Destructive and uncertain commands require approval."
 }
 
 func (*RunCommandTool) Parameters() map[string]any {

@@ -277,5 +277,10 @@ func TestExecuteWithSessionSecurityGates(t *testing.T) {
 		if !strings.Contains(missing, "\"store/store_test.go\"") || !strings.Contains(missing, "use list_files on \"store\"") || strings.Contains(missing, root) {
 			t.Fatalf("expected normalized relative missing-file hint without root path, got %q", missing)
 		}
+
+		denied := ExecuteWithSession(s, "list_files", mustJSON(t, map[string]any{"path": "/workspace/store"}))
+		if !strings.Contains(denied, `use project-relative path "store" instead of workspace prefix`) {
+			t.Fatalf("expected workspace prefix hint on denied /workspace path, got %q", denied)
+		}
 	})
 }

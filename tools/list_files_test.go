@@ -33,7 +33,7 @@ func TestListFilesRun(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		want := fmt.Sprintf("List %q (3 entries)\na.go\nsub/\nz.txt", dir)
+		want := fmt.Sprintf("List %q (complete, 3 entries)\n%s/a.go\n%s/sub/\n%s/z.txt", dir, dir, dir, dir)
 		if out != want {
 			t.Errorf("output = %q, want %q", out, want)
 		}
@@ -53,9 +53,32 @@ func TestListFilesRun(t *testing.T) {
 				t.Fatalf("args %q: unexpected error: %v", rawArgs, err)
 			}
 
-			if out != "List \".\" (1 entry)\nitem.txt" {
-				t.Errorf("args %q: output = %q, want %q", rawArgs, out, "List \".\" (1 entry)\nitem.txt")
+			if out != "List \".\" (complete, 1 entry)\nitem.txt" {
+				t.Errorf("args %q: output = %q, want %q", rawArgs, out, "List \".\" (complete, 1 entry)\nitem.txt")
 			}
+		}
+	})
+
+	t.Run("prefixes entries with relative subdirectory path", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Chdir(dir)
+
+		if err := os.Mkdir(filepath.Join(dir, "store"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(filepath.Join(dir, "store", "store.go"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		out, err := tool.Run(mustJSON(t, map[string]any{"path": "store/"}))
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+
+		want := "List \"store\" (complete, 1 entry)\nstore/store.go"
+		if out != want {
+			t.Errorf("output = %q, want %q", out, want)
 		}
 	})
 
@@ -87,7 +110,7 @@ func TestListFilesRun(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		want := fmt.Sprintf("List %q (entries 2-3 of 4)\nf2\nf3\n[1 more entries in directory]", dir)
+		want := fmt.Sprintf("List %q (entries 2-3 of 4)\n%s/f2\n%s/f3\n[Showing entries 2-3 of 4; 1 more, use offset=4 for next page]", dir, dir, dir)
 		if out != want {
 			t.Errorf("output = %q, want %q", out, want)
 		}
@@ -109,7 +132,7 @@ func TestListFilesRun(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		wantFooter := fmt.Sprintf("[Showing entries 1-%d of %d]", config.ListFilesMaxEntries, total)
+		wantFooter := fmt.Sprintf("[Showing entries 1-%d of %d; 5 more, use offset=%d for next page]", config.ListFilesMaxEntries, total, config.ListFilesMaxEntries+1)
 		if !strings.HasSuffix(out, wantFooter) {
 			t.Errorf("output should end with %q, got tail %q", wantFooter, out[len(out)-50:])
 		}
@@ -137,6 +160,11 @@ func TestListFilesRun(t *testing.T) {
 				name:    "missing directory",
 				rawArgs: mustJSON(t, listFilesArgs{Path: filepath.Join(dir, "missing")}),
 				wantErr: "does not exist",
+			},
+			{
+				name:    "missing workspace prefixed directory suggests relative path",
+				rawArgs: mustJSON(t, listFilesArgs{Path: "workspace/store/"}),
+				wantErr: `use project-relative path "store" instead of workspace prefix`,
 			},
 			{
 				name:    "file instead of directory",

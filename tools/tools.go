@@ -107,6 +107,12 @@ func ExecuteWithContext(ctx context.Context, s *Session, name, rawArgs string) s
 			req := PermissionRequest{Tool: name, Action: action, Target: realTarget,
 				Decision: Ask, Reason: action, Scope: "this action on this exact path"}
 			if approved, denial := s.authorize(req); !approved {
+				if isReadTool(name) {
+					if stripped, ok := stripWorkspacePrefix(displayLabel); ok {
+						return fmt.Sprintf("%s (use project-relative path %q instead of workspace prefix)", denial, stripped)
+					}
+				}
+
 				return denial
 			}
 		}
