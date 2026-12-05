@@ -65,7 +65,7 @@ func TestFeedbackAndHeadlessReject(t *testing.T) {
 
 	// Existing file-tool eval approvals must not implicitly approve shell execution.
 	s = &Session{Approve: func(string, string, bool) bool { return true }}
-	if ok, _ := s.authorize(req); ok {
-		t.Fatal("headless shell request inherited a legacy file approval")
+	if ok, output := s.authorize(req); ok || !strings.Contains(output, req.Reason) {
+		t.Fatalf("headless shell request inherited a legacy file approval or omitted reason: %q", output)
 	}
 }

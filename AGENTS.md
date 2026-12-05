@@ -11,6 +11,8 @@ Enma Harness is a minimal Go CLI agent harness that streams model responses, tra
 - Keep all configuration, prompts, and limits centralized in `config/config.go` so every package reads from one source of truth.
 - Keep `README.md`, `docs/architecture.md`, and `docs/evals.md` updated when behavior, architecture, or eval tasks change, keeping them concise and free of bloat.
 - Keep `docs/tools.md` updated whenever tools are added, removed, or changed, including their inputs, permissions, execution flow, limits, and results.
+- Return specific, actionable error and denial reasons from tools and policy gates (never bare generic denials) so models can correct path, syntax, or policy mistakes instead of retrying blindly.
+- Keep tool descriptions explicit about path roots, defaults, output behavior, and syntax restrictions so models pick the right tool and valid arguments on the first try.
 - Keep test files minimal and focused; do not bloat tests.
 
 ## Repository Structure
