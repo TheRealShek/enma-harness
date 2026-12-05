@@ -2,7 +2,7 @@
 
 The `eval` subcommand measures how harness changes (prompts, tool limits, error feedback, compaction, and security gates) affect a fixed model across repeated trials.
 
-`run_command` uses the same AST policy and mandatory Linux sandbox in evals. Literal inspection commands can run automatically, while commands requiring Ask are rejected headlessly. Existing `allow_project` file approvals do not grant shell permissions. Network access is disabled, so tasks cannot download dependencies. Permission decisions appear as `tool.permission` events alongside existing approval and result events.
+`run_command` uses the same AST policy and mandatory Linux sandbox in evals. Literal inspection commands can run automatically, while commands requiring Ask are rejected headlessly unless their exact parsed argument list matches an entry in the task's `allowed_commands` list (evaluated per invocation on clean, untainted, single-statement commands without session grant caching). Existing `allow_project` file approvals do not grant shell permissions. Network access is disabled, so tasks cannot download dependencies. Permission decisions appear as `tool.permission` events alongside existing approval and result events.
 
 Eval tasks and run results live in the sibling repository [enma-evals](https://github.com/TheRealShek/enma-evals) (`../enma-evals/v1/tasks` and `../enma-evals/v1/results` locally) rather than inside `enma-harness` or `~/.enma/`.
 

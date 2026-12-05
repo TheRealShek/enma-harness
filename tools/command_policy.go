@@ -136,6 +136,49 @@ func analyzeCommand(command, root, dir string, tainted bool) PermissionRequest {
 	return req
 }
 
+// ParseSimpleCommandArgs extracts literal argv from a single simple Bash command.
+func ParseSimpleCommandArgs(command string) ([]string, bool) {
+	tree, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err != nil || len(tree.Stmts) != 1 {
+		return nil, false
+	}
+
+	simple := true
+
+	var calls [][]string
+
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.Stmt:
+			if n.Background || n.Coprocess || n.Disown || len(n.Redirs) != 0 {
+				simple = false
+			}
+		case *syntax.CallExpr:
+			args, literal := literalArgs(n.Args)
+			if !literal || len(n.Assigns) != 0 || len(args) == 0 {
+				simple = false
+			}
+
+			if literal && len(args) != 0 {
+				calls = append(calls, args)
+			}
+		case *syntax.File, *syntax.Word, *syntax.Lit, *syntax.SglQuoted, *syntax.DblQuoted:
+		default:
+			if node != nil {
+				simple = false
+			}
+		}
+
+		return true
+	})
+
+	if !simple || len(calls) != 1 {
+		return nil, false
+	}
+
+	return calls[0], true
+}
+
 // literalArgs accepts quoted text but leaves expansion and escaped syntax unclassified.
 func literalArgs(words []*syntax.Word) ([]string, bool) {
 	args := make([]string, 0, len(words))

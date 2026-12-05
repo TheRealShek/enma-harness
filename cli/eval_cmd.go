@@ -42,8 +42,9 @@ func RunEvalCommand(args []string) int {
 		Runs:       *runs,
 		RunTrial: func(ctx context.Context, workDir string, task eval.Task, store *threads.Store) (string, error) {
 			toolSession := &tools.Session{
-				ProjectRoot: workDir,
-				Approve:     eval.ApproveFuncForPolicy(task.ApprovalPolicy, workDir),
+				ProjectRoot:   workDir,
+				DisableGrants: true,
+				Prompt:        eval.PromptFuncForTask(task, workDir),
 			}
 
 			runner := harness.NewRunner(store, workDir, toolSession)

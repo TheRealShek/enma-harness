@@ -49,7 +49,7 @@ func (s *Session) authorize(req PermissionRequest) (bool, string) {
 	case Allow:
 		event.Approved = true
 	case Ask:
-		if req.grantKey != "" && !s.Tainted && s.grants[req.grantKey] {
+		if req.grantKey != "" && !s.Tainted && !s.DisableGrants && s.grants[req.grantKey] {
 			event.Approved = true
 			event.Remembered = true
 		} else {
@@ -68,7 +68,7 @@ func (s *Session) authorize(req PermissionRequest) (bool, string) {
 				s.OnApproval(req.Action, req.Target, s.Tainted, event.Approved)
 			}
 
-			if event.Approved && req.grantKey != "" && !s.Tainted {
+			if event.Approved && req.grantKey != "" && !s.Tainted && !s.DisableGrants {
 				if s.grants == nil {
 					s.grants = make(map[string]bool)
 				}
