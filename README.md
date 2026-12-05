@@ -1,6 +1,6 @@
 # Enma Harness
 
-Enma Harness is a Go CLI agent with local file tools, sandboxed Bash commands, and resumable conversations.
+Enma Harness is a Go CLI agent with local file tools, sandboxed Bash commands, and resumable conversations. Use file tools to inspect project paths named `untrusted`, which are masked inside the command sandbox.
 
 ## Getting started
 

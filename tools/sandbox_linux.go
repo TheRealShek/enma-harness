@@ -17,14 +17,16 @@ import (
 func runSandbox(ctx context.Context, root, dir, command string) commandResult {
 	result := commandResult{ExitCode: -1}
 
-	args, tainted, err := sandboxArgs(root, dir, command)
+	args, untrustedMasked, err := sandboxArgs(root, dir, command)
 	if err != nil {
 		result.Error = err.Error()
 
 		return result
 	}
 
-	result.Tainted = tainted
+	if untrustedMasked {
+		result.SandboxNotice = config.RunUntrustedNotice
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, config.RunTimeout)
 	defer cancel()
@@ -100,7 +102,7 @@ func sandboxArgs(root, dir, command string) ([]string, bool, error) {
 
 	args = append(args, "--bind", root, config.RunSandboxRoot)
 
-	args, tainted, err := protectSandboxPaths(args, root)
+	args, untrustedMasked, err := protectSandboxPaths(args, root)
 	if err != nil {
 		return nil, false, err
 	}
@@ -113,13 +115,13 @@ func sandboxArgs(root, dir, command string) ([]string, bool, error) {
 	args = append(args, "--chdir", filepath.Join(config.RunSandboxRoot, rel),
 		"--", config.RunShellBinary, "--noprofile", "--norc", "-c", command)
 
-	return args, tainted, nil
+	return args, untrustedMasked, nil
 }
 
-// protectSandboxPaths hides secrets, freezes metadata, and rejects host sockets and hard links.
+// protectSandboxPaths masks restricted content, freezes metadata, and rejects unsafe mounts.
 func protectSandboxPaths(args []string, root string) ([]string, bool, error) {
 	entries := 0
-	tainted := false
+	untrustedMasked := false
 
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -135,21 +137,26 @@ func protectSandboxPaths(args []string, root string) ([]string, bool, error) {
 			return nil
 		}
 
-		tainted = tainted || isUntrustedPath(root, path)
-
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
 		}
 
 		dest := filepath.Join(config.RunSandboxRoot, rel)
-		hidden := matchesSensitivePath(root, path, config.SecretPaths) || matchesNameOrEnv(entry.Name(), config.RunHiddenNames)
+		untrusted := isUntrustedPath(root, path)
+		untrustedMasked = untrustedMasked || untrusted
+		hidden := untrusted || matchesSensitivePath(root, path, config.SecretPaths) ||
+			matchesNameOrEnv(entry.Name(), config.RunHiddenNames)
 
 		readOnly := matchesSensitivePath(root, path, config.AlwaysSensitive) || matchesSensitivePath(root, path, config.TaintedSensitive)
 		parentReadOnly := matchesSensitivePath(root, filepath.Dir(path), config.AlwaysSensitive) || matchesSensitivePath(root, filepath.Dir(path), config.TaintedSensitive)
 
 		if entry.Type()&os.ModeSymlink != 0 {
 			// Symlinks remain inside the mount namespace; never follow one while assembling mounts.
+			if untrusted {
+				return fmt.Errorf("protected sandbox path is a symlink: %s; %s", rel, config.RunUntrustedNotice)
+			}
+
 			if hidden || readOnly {
 				return fmt.Errorf("protected sandbox path is a symlink: %s", rel)
 			}
@@ -194,5 +201,5 @@ func protectSandboxPaths(args []string, root string) ([]string, bool, error) {
 	args = append(args, "--setenv", "GOCACHE", "/tmp/go-build", "--setenv", "GOPATH", "/tmp/go",
 		"--setenv", "GOTOOLCHAIN", "local", "--setenv", "GOPROXY", "off")
 
-	return args, tainted, nil
+	return args, untrustedMasked, nil
 }

@@ -42,6 +42,7 @@ const (
 	ReadFileMaxBytes    = MaxContextTokens * 4 * 8 / 100 // 8% of MaxContextTokens (~4 bytes/token)
 	ListFilesMaxEntries = 100
 	UntrustedDirName    = "untrusted"
+	RunUntrustedNotice  = "untrusted project paths are hidden from commands; use read_file or list_files to inspect them"
 )
 
 // Security policy path rules.

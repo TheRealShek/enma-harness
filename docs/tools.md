@@ -34,7 +34,7 @@ flowchart TD
 
 The default offset is 1. A positive `limit` requests fewer lines; otherwise configured caps apply. Output begins with a `Read "<path>" (lines X-Y of Z)` header (using a normalized project-relative path when inside the project, or an absolute path outside) and returns `Read "<path>" (empty file)` for an empty file at offset 1. The output is capped at 500 lines and `ReadFileMaxBytes`, currently derived from the context budget. The implementation reads the whole file before selecting the output, so this is an output cap, not a file-read memory cap. A first line exceeding the byte cap returns a notice instead of partial text.
 
-Successful access under an `untrusted` path taints the session and wraps returned text. An approved read outside the project and outside the read allowlist also taints the session, without the path-based wrapper. Missing files return an error naming the normalized path and pointing to `list_files` on the parent directory; directories, invalid UTF-8, and offsets beyond the file return errors.
+A successful read of a resolved project path named `untrusted` or beneath one taints the session and wraps returned text. An approved read outside the project and outside the read allowlist also taints the session, without the path-based wrapper. Missing files return an error naming the normalized path and pointing to `list_files` on the parent directory; directories, invalid UTF-8, and offsets beyond the file return errors.
 
 ## `list_files`
 
@@ -76,8 +76,7 @@ flowchart TD
     E -->|No| C["Require nonempty target matching exactly once; replace it"]
     B --> W["Write temp file, sync, preserve permissions, rename into place"]
     C --> W
-    W --> T["Update taint if the target is under an untrusted path"]
-    T --> R["Return edit confirmation"]
+    W --> R["Return edit confirmation"]
     D --> N["Harness records result; model chooses next action"]
     R --> N
     N -.->|Another edit needed| M
@@ -103,8 +102,7 @@ flowchart TD
     B --> F["Create missing parent directories"]
     C --> F
     F --> W["Write temp file, sync, set permissions, rename into place"]
-    W --> T["Update taint if the target is under an untrusted path"]
-    T --> R["Return write confirmation and byte count"]
+    W --> R["Return write confirmation and byte count"]
     D --> N["Harness records result; model chooses next action"]
     R --> N
     N -.->|Another write needed| M
@@ -133,7 +131,7 @@ flowchart TD
     B --> H{"Sandbox ready?"}
     H -->|No| E["Return failure; no unrestricted fallback"]
     H -->|Yes| X["Run Bash with timeout, cancellation and bounded combined output"]
-    X --> O["Collect exit status and output; clean up children; update taint"]
+    X --> O["Collect exit status and output; clean up children"]
     O --> J["Return JSON result"]
     D --> N["Harness records result; model chooses next action"]
     R --> N
@@ -147,6 +145,6 @@ The AST provides structure; policy determines permission. Recognized literal ins
 
 Eligible Go and Git command types can receive session grants with the same flags and working directory while package or path targets vary. Every new request is analyzed before a grant is considered. Grants expire on exit, `/new`, or `/resume`; they are not restored from logs. A rejected request never executes, and a corrected request passes through the whole flow again.
 
-The sandbox mounts the writable project at `/workspace` and configured runtime paths read-only. It uses private home and temporary directories, a clean environment, and no network. Existing secret paths are masked and existing sensitive metadata is read-only. Exposing an `untrusted` path conservatively taints the session after execution. Defaults are a 30-second execution timeout, a 16 KiB command limit, and 32 KiB of retained combined stdout/stderr. Results include `output`, `exit_code`, and optional `truncated`, `error`, and `tainted` fields; early validation and permission failures return error text.
+The sandbox mounts the writable project at `/workspace` and configured runtime paths read-only. It uses private home and temporary directories, a clean environment, and no network. Existing secret paths and project paths named `untrusted` are masked. Existing sensitive metadata is read-only. A working directory within a masked untrusted path is rejected. Use `read_file` or `list_files` to inspect marked paths. Defaults are a 30-second execution timeout, a 16 KiB command limit, and 32 KiB of retained combined stdout/stderr. Results include `output`, `exit_code`, and optional `truncated`, `error`, and `sandbox_notice` fields. The notice tells the model when untrusted project paths were masked. Early validation and permission failures return error text.
 
 This initial profile has no rollback or CPU, memory, disk, or process-count quotas. Opaque approved programs can still modify the writable project and create new sensitive paths. See `docs/architecture.md` for the sandbox's remaining limits.

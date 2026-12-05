@@ -53,6 +53,7 @@ type toolResultData struct {
 	Output       string `json:"output"`
 	DurationMS   int64  `json:"duration_ms"`
 	TaintedAfter bool   `json:"tainted_after"`
+	TaintTrigger string `json:"taint_trigger,omitempty"`
 }
 
 // TurnHooks receives live callbacks during Runner.RunPrompt without coupling the loop to a terminal.
@@ -227,8 +228,14 @@ func (r *Runner) executeToolCall(ctx context.Context, turn int, tc llm.ToolCall)
 	}()
 
 	start := time.Now()
+	wasTainted := r.toolSession.Tainted
 	output := tools.ExecuteWithContext(ctx, r.toolSession, tc.Function.Name, tc.Function.Arguments)
 	durationMS := time.Since(start).Milliseconds()
+
+	trigger := ""
+	if !wasTainted && r.toolSession.Tainted {
+		trigger = tc.Function.Name
+	}
 
 	r.recordEvent(threads.EventToolResult, toolResultData{
 		Turn:         turn,
@@ -236,6 +243,7 @@ func (r *Runner) executeToolCall(ctx context.Context, turn int, tc llm.ToolCall)
 		Output:       output,
 		DurationMS:   durationMS,
 		TaintedAfter: r.toolSession.Tainted,
+		TaintTrigger: trigger,
 	})
 
 	return output
