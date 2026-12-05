@@ -287,6 +287,10 @@ func safeReadCommand(args []string) bool {
 		return uniqReadsOnly(args[1:], flags)
 	}
 
+	if args[0] == "rg" {
+		return rgReadsOnly(args[1:], flags)
+	}
+
 	for _, arg := range args[1:] {
 		if strings.HasPrefix(arg, "-") && !slices.Contains(flags, arg) {
 			return false
@@ -301,6 +305,62 @@ func safeReadCommand(args []string) bool {
 		}
 
 		if strings.Contains(format, "%") && !slices.Contains(config.RunPrintfFormats, format) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// rgReadsOnly permits allowlisted rg flags plus literal -g/--glob pattern values.
+func rgReadsOnly(args, flags []string) bool {
+	optionsEnded := false
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+
+		if !optionsEnded && arg == "--" {
+			optionsEnded = true
+
+			continue
+		}
+
+		if optionsEnded || !strings.HasPrefix(arg, "-") {
+			continue
+		}
+
+		if glob, ok := strings.CutPrefix(arg, "--glob="); ok {
+			if glob == "" || strings.HasPrefix(glob, "-") {
+				return false
+			}
+
+			continue
+		}
+
+		if arg == "-g" || arg == "--glob" {
+			if i+1 >= len(args) {
+				return false
+			}
+
+			glob := args[i+1]
+			if glob == "" || strings.HasPrefix(glob, "-") {
+				return false
+			}
+
+			i++
+
+			continue
+		}
+
+		if glob, ok := strings.CutPrefix(arg, "-g"); ok {
+			if glob == "" || strings.HasPrefix(glob, "-") {
+				return false
+			}
+
+			continue
+		}
+
+		if !slices.Contains(flags, arg) {
 			return false
 		}
 	}

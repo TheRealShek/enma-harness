@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/therealshek/enma-harness/config"
@@ -22,7 +23,7 @@ func (l *ListFilesTool) Name() string {
 }
 
 func (l *ListFilesTool) Description() string {
-	return "List entries in a folder (folders end with /). Returns a header with the normalized path and entry count or range. Use offset and limit to paginate."
+	return "List one directory (folders end with /). '.' is the project root. Use project-relative paths such as 'store' (not '/workspace' or 'workspace/'). Trailing '/' is optional in input. Returns a complete listing or a paginated range; use offset and limit to paginate."
 }
 
 func (l *ListFilesTool) Parameters() map[string]any {
@@ -31,7 +32,7 @@ func (l *ListFilesTool) Parameters() map[string]any {
 		"properties": map[string]any{
 			"path": map[string]any{
 				"type":        "string",
-				"description": "Folder path. Default is '.' for current folder.",
+				"description": "Project-relative folder path (for example '.' or 'store'). Default is '.'.",
 			},
 			"offset": map[string]any{
 				"type":        "integer",
@@ -76,6 +77,10 @@ func (l *ListFilesTool) run(rawArgs, label string) (string, error) {
 	info, err := os.Stat(resolvedPath)
 	if err != nil {
 		if os.IsNotExist(err) {
+			if stripped, ok := stripWorkspacePrefix(label); ok {
+				return "", fmt.Errorf("directory does not exist: %q (use project-relative path %q instead of workspace prefix)", label, stripped)
+			}
+
 			return "", fmt.Errorf("directory does not exist: %q", label)
 		}
 
@@ -129,7 +134,7 @@ func (l *ListFilesTool) run(rawArgs, label string) (string, error) {
 			break
 		}
 
-		name := e.Name()
+		name := filepath.ToSlash(filepath.Join(label, e.Name()))
 
 		if e.IsDir() {
 			name += "/"
@@ -148,17 +153,33 @@ func (l *ListFilesTool) run(rawArgs, label string) (string, error) {
 			entryWord = "entry"
 		}
 
-		header = fmt.Sprintf("List %q (%d %s)", label, total, entryWord)
+		header = fmt.Sprintf("List %q (complete, %d %s)", label, total, entryWord)
 	}
 
 	out := header + "\n" + strings.Join(selected, "\n")
 
-	if stoppedBySizeCap {
-		out += fmt.Sprintf("\n[Showing entries %d-%d of %d]", entryA, entryB, total)
-	} else if stoppedByLimit {
+	if stoppedBySizeCap || stoppedByLimit {
 		remaining := total - entryB
-		out += fmt.Sprintf("\n[%d more entries in directory]", remaining)
+		out += fmt.Sprintf("\n[Showing entries %d-%d of %d; %d more, use offset=%d for next page]", entryA, entryB, total, remaining, entryB+1)
 	}
 
 	return out, nil
+}
+
+// stripWorkspacePrefix suggests a project-relative path when a model prefixes workspace/.
+func stripWorkspacePrefix(label string) (string, bool) {
+	trimmed := strings.TrimPrefix(label, "/")
+	if trimmed == "workspace" {
+		return ".", true
+	}
+
+	if rest, ok := strings.CutPrefix(trimmed, "workspace/"); ok {
+		if rest == "" {
+			return ".", true
+		}
+
+		return rest, true
+	}
+
+	return "", false
 }

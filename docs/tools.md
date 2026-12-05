@@ -57,7 +57,7 @@ flowchart TD
     N -.->|Another page needed| M
 ```
 
-Output begins with a `List "<path>" (N entries)` or `List "<path>" (entries X-Y of Z)` header, or `List "<path>" (empty)` for an empty directory. A positive `limit` can request a smaller page. The tool reads the full directory entry list before pagination. Missing directories, file paths, and invalid offsets return errors. Listing an untrusted directory taints the session, but does not add the text wrapper used by `read_file`.
+Output begins with a `List "<path>" (complete, N entries)` or `List "<path>" (entries X-Y of Z)` header, or `List "<path>" (empty)` for an empty directory. Returned entries are prefixed with the directory path (except `.`) so they can be passed directly to other tools, and paginated results include the next `offset`. A positive `limit` can request a smaller page. The tool reads the full directory entry list before pagination. Missing directories (including a hint when prefixed with `workspace/`), file paths, and invalid offsets return errors. Listing an untrusted directory taints the session, but does not add the text wrapper used by `read_file`.
 
 ## `edit_file`
 
@@ -143,7 +143,7 @@ flowchart TD
     N -.->|Retry or corrected command| M
 ```
 
-The AST provides structure; policy determines permission. Recognized literal inspection commands and command-specific flags can allow automatically. Invalid syntax and known forbidden operations deny. Assignments, expansions, redirects, compound syntax, destructive commands, and tainted sessions require fresh approval unless a mandatory denial applies first. For example, `rm file.txt` asks, while `rm -rf .` denies. The parser cannot determine every action performed by scripts, interpreters, or build hooks.
+The AST provides structure; policy determines permission. Recognized literal inspection commands and command-specific flags (including `ls -R`/`--recursive` and `rg -g`/`--glob` with literal non-dash-leading globs) can allow automatically. Invalid syntax and known forbidden operations deny. Assignments, expansions, redirects, compound syntax, destructive commands, and tainted sessions require fresh approval unless a mandatory denial applies first. For example, `rm file.txt` asks, while `rm -rf .` denies. The parser cannot determine every action performed by scripts, interpreters, or build hooks.
 
 Eligible Go and Git command types can receive session grants with the same flags and working directory while package or path targets vary. Every new request is analyzed before a grant is considered. Grants expire on exit, `/new`, or `/resume`; they are not restored from logs. A rejected request never executes, and a corrected request passes through the whole flow again.
 
