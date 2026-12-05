@@ -207,6 +207,10 @@ func TestPromptFuncForTask(t *testing.T) {
 			if tc.wantFeedback != "" && !strings.Contains(resp.Feedback, tc.wantFeedback) {
 				t.Fatalf("prompt(%+v).Feedback = %q, want substring %q", tc.req, resp.Feedback, tc.wantFeedback)
 			}
+
+			if !tc.want && tc.req.Tool == "run_command" && !tc.req.Tainted && !strings.Contains(resp.Feedback, "go test ./..., pytest") {
+				t.Fatalf("prompt(%+v).Feedback = %q, want preapproved command list", tc.req, resp.Feedback)
+			}
 		})
 	}
 

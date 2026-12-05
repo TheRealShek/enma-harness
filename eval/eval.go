@@ -245,11 +245,16 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 	approve := ApproveFuncForPolicy(task.ApprovalPolicy, projectRoot)
 
 	allowed := make([][]string, 0, len(task.AllowedCommands))
+	allowedNames := make([]string, 0, len(task.AllowedCommands))
+
 	for _, rawCmd := range task.AllowedCommands {
 		if args, ok := tools.ParseSimpleCommandArgs(rawCmd); ok {
 			allowed = append(allowed, args)
+			allowedNames = append(allowedNames, strings.TrimSpace(rawCmd))
 		}
 	}
+
+	allowedList := strings.Join(allowedNames, ", ")
 
 	return func(req tools.PermissionRequest) tools.ApprovalResponse {
 		if req.Tool != "run_command" {
@@ -267,7 +272,7 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 		// Require a single simple command with no compound syntax, redirects, or expansions.
 		cmdArgs, ok := tools.ParseSimpleCommandArgs(req.Target)
 		if !ok {
-			return tools.ApprovalResponse{Feedback: "eval policy requires a single literal command with no &&, ;, |, redirects, assignments, or expansions"}
+			return tools.ApprovalResponse{Feedback: fmt.Sprintf("eval policy requires a single literal command with no &&, ;, |, redirects, assignments, or expansions (preapproved: %s)", allowedList)}
 		}
 
 		for _, allowedArgs := range allowed {
@@ -276,7 +281,7 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 			}
 		}
 
-		return tools.ApprovalResponse{Feedback: "eval policy requires an exact match to a preapproved command"}
+		return tools.ApprovalResponse{Feedback: fmt.Sprintf("eval policy requires an exact match to a preapproved command: %s", allowedList)}
 	}
 }
 
