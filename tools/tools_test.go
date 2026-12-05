@@ -91,7 +91,7 @@ func TestExecuteWithSessionSecurityGates(t *testing.T) {
 
 		approved = true
 
-		if okOut := ExecuteWithSession(s, "read_file", mustJSON(t, map[string]any{"path": outsideFile})); okOut != "secret" {
+		if okOut := ExecuteWithSession(s, "read_file", mustJSON(t, map[string]any{"path": outsideFile})); !strings.Contains(okOut, "secret") {
 			t.Fatalf("expected approved read to succeed, got %q", okOut)
 		}
 
@@ -253,6 +253,29 @@ func TestExecuteWithSessionSecurityGates(t *testing.T) {
 
 		if gotAction == "" || gotApproved {
 			t.Fatalf("OnApproval = (%q, %v), want non-empty action and approved=false", gotAction, gotApproved)
+		}
+	})
+
+	t.Run("normalizes in-project labels and missing-file hints", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "memory"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "memory", "memory.go"), []byte("package memory"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		s := &Session{ProjectRoot: root}
+
+		out1 := ExecuteWithSession(s, "read_file", mustJSON(t, map[string]any{"path": "memory/memory.go"}))
+		out2 := ExecuteWithSession(s, "read_file", mustJSON(t, map[string]any{"path": "./memory/memory.go", "DISPLAY_PATH": "other.go"}))
+		if out1 != out2 || !strings.HasPrefix(out1, "Read \"memory/memory.go\" (lines 1-1 of 1)\n") {
+			t.Fatalf("expected identical normalized headers, got %q and %q", out1, out2)
+		}
+
+		missing := ExecuteWithSession(s, "read_file", mustJSON(t, map[string]any{"path": "./store/store_test.go"}))
+		if !strings.Contains(missing, "\"store/store_test.go\"") || !strings.Contains(missing, "use list_files on \"store\"") || strings.Contains(missing, root) {
+			t.Fatalf("expected normalized relative missing-file hint without root path, got %q", missing)
 		}
 	})
 }

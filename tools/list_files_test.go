@@ -33,7 +33,7 @@ func TestListFilesRun(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		want := "a.go\nsub/\nz.txt"
+		want := fmt.Sprintf("List %q (3 entries)\na.go\nsub/\nz.txt", dir)
 		if out != want {
 			t.Errorf("output = %q, want %q", out, want)
 		}
@@ -53,13 +53,13 @@ func TestListFilesRun(t *testing.T) {
 				t.Fatalf("args %q: unexpected error: %v", rawArgs, err)
 			}
 
-			if out != "item.txt" {
-				t.Errorf("args %q: output = %q, want %q", rawArgs, out, "item.txt")
+			if out != "List \".\" (1 entry)\nitem.txt" {
+				t.Errorf("args %q: output = %q, want %q", rawArgs, out, "List \".\" (1 entry)\nitem.txt")
 			}
 		}
 	})
 
-	t.Run("returns empty string for empty directory", func(t *testing.T) {
+	t.Run("returns header for empty directory", func(t *testing.T) {
 		dir := t.TempDir()
 
 		out, err := tool.Run(mustJSON(t, map[string]any{"path": dir}))
@@ -67,8 +67,9 @@ func TestListFilesRun(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		if out != "" {
-			t.Errorf("output = %q, want empty", out)
+		want := fmt.Sprintf("List %q (empty)", dir)
+		if out != want {
+			t.Errorf("output = %q, want %q", out, want)
 		}
 	})
 
@@ -86,7 +87,7 @@ func TestListFilesRun(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		want := "f2\nf3\n[1 more entries in directory]"
+		want := fmt.Sprintf("List %q (entries 2-3 of 4)\nf2\nf3\n[1 more entries in directory]", dir)
 		if out != want {
 			t.Errorf("output = %q, want %q", out, want)
 		}

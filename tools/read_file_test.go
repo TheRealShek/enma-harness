@@ -26,8 +26,9 @@ func TestReadFileRun(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		if out != "l1\nl2\nl3\nl4\nl5" {
-			t.Errorf("full read = %q, want %q", out, "l1\nl2\nl3\nl4\nl5")
+		want := fmt.Sprintf("Read %q (lines 1-5 of 5)\nl1\nl2\nl3\nl4\nl5", path)
+		if out != want {
+			t.Errorf("full read = %q, want %q", out, want)
 		}
 
 		sliced, err := tool.Run(mustJSON(t, map[string]any{"path": path, "offset": 2, "limit": 2}))
@@ -35,7 +36,7 @@ func TestReadFileRun(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		want := "l2\nl3\n[2 more lines in file]"
+		want = fmt.Sprintf("Read %q (lines 2-3 of 5)\nl2\nl3\n[2 more lines in file]", path)
 		if sliced != want {
 			t.Errorf("sliced = %q, want %q", sliced, want)
 		}
@@ -117,8 +118,8 @@ func TestReadFileRun(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		if out != "hello" {
-			t.Errorf("output = %q, want %q", out, "hello")
+		if out != "Read \"note.txt\" (lines 1-1 of 1)\nhello" {
+			t.Errorf("output = %q, want %q", out, "Read \"note.txt\" (lines 1-1 of 1)\nhello")
 		}
 	})
 
@@ -158,7 +159,7 @@ func TestReadFileRun(t *testing.T) {
 			{
 				name:    "missing file",
 				rawArgs: mustJSON(t, readFileArgs{Path: filepath.Join(dir, "nope.txt")}),
-				wantErr: "does not exist",
+				wantErr: "use list_files",
 			},
 			{
 				name:    "directory",
@@ -181,9 +182,9 @@ func TestReadFileRun(t *testing.T) {
 				wantErr: "past end of file",
 			},
 			{
-				name:    "empty file",
-				rawArgs: mustJSON(t, map[string]any{"path": emptyPath}),
-				wantErr: "past end of file (file has 0 lines)",
+				name:    "empty file with offset past end",
+				rawArgs: mustJSON(t, map[string]any{"path": emptyPath, "offset": 2}),
+				wantErr: "file has 0 lines",
 			},
 		}
 
