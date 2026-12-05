@@ -16,21 +16,23 @@ const (
 
 // PermissionRequest includes the exact invocation and the scope of any session grant.
 type PermissionRequest struct {
-	Tool      string   `json:"tool"`
-	Action    string   `json:"action"`
-	Target    string   `json:"target"`
-	Directory string   `json:"directory,omitempty"`
-	Decision  Decision `json:"decision"`
-	Reason    string   `json:"reason"`
-	Scope     string   `json:"scope,omitempty"`
-	Tainted   bool     `json:"tainted"`
-	grantKey  string
+	Tool          string   `json:"tool"`
+	Action        string   `json:"action"`
+	Target        string   `json:"target"`
+	Directory     string   `json:"directory,omitempty"`
+	Decision      Decision `json:"decision"`
+	CleanDecision Decision `json:"clean_decision,omitempty"`
+	Reason        string   `json:"reason"`
+	Scope         string   `json:"scope,omitempty"`
+	Tainted       bool     `json:"tainted"`
+	grantKey      string
 }
 
 // ApprovalResponse either approves a request, rejects it, or rejects with feedback.
 type ApprovalResponse struct {
-	Approved bool   `json:"approved"`
-	Feedback string `json:"feedback,omitempty"`
+	Approved       bool   `json:"approved"`
+	Feedback       string `json:"feedback,omitempty"`
+	BlockedByTaint bool   `json:"blocked_by_taint,omitempty"`
 }
 
 // PermissionEvent records policy decisions, prompted responses, and grant reuse.

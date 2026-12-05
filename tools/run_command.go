@@ -21,17 +21,17 @@ type runCommandArgs struct {
 }
 
 type commandResult struct {
-	Output    string `json:"output"`
-	ExitCode  int    `json:"exit_code"`
-	Truncated bool   `json:"truncated,omitempty"`
-	Error     string `json:"error,omitempty"`
-	Tainted   bool   `json:"tainted,omitempty"`
+	Output        string `json:"output"`
+	ExitCode      int    `json:"exit_code"`
+	Truncated     bool   `json:"truncated,omitempty"`
+	Error         string `json:"error,omitempty"`
+	SandboxNotice string `json:"sandbox_notice,omitempty"`
 }
 
 func (*RunCommandTool) Name() string { return "run_command" }
 
 func (*RunCommandTool) Description() string {
-	return "Run a single literal Bash command inside a Linux sandbox with no network, a clean environment, and a timeout. Inside this sandbox, the project root is mounted at /workspace (use project-relative paths for other tools); host paths are not mounted. cwd defaults to the project root and relative arguments resolve from cwd, so do not prepend cd /workspace && or repeat the cwd prefix. Send one simple command per call without &&, ;, |, >, or 2>&1 (stdout and stderr are already combined and output is bounded). Prefer read_file, list_files, edit_file, and write_file for reading and editing files. Quote globs like rg --files -g '*_test.go' so the shell passes them literally. Sensitive paths are restricted, and destructive or uncertain commands require approval."
+	return "Run a single literal Bash command inside a Linux sandbox with no network, a clean environment, and a timeout. Inside this sandbox, the project root is mounted at /workspace (use project-relative paths for other tools); host paths are not mounted. cwd defaults to the project root and relative arguments resolve from cwd, so do not prepend cd /workspace && or repeat the cwd prefix. Send one simple command per call without &&, ;, |, >, or 2>&1 (stdout and stderr are already combined and output is bounded). Prefer read_file, list_files, edit_file, and write_file for reading and editing files. Quote globs like rg --files -g '*_test.go' so the shell passes them literally. Sensitive paths are restricted, and destructive or uncertain commands require approval. " + config.RunUntrustedNotice + "."
 }
 
 func (*RunCommandTool) Parameters() map[string]any {
@@ -90,7 +90,6 @@ func (s *Session) runCommand(ctx context.Context, rawArgs string) string {
 	}
 
 	result := runSandbox(ctx, root, dir, args.Command)
-	s.Tainted = s.Tainted || result.Tainted
 	encoded, _ := json.Marshal(result)
 
 	return string(encoded)

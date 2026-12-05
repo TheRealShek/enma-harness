@@ -256,21 +256,13 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 
 	allowedList := strings.Join(allowedNames, ", ")
 
-	return func(req tools.PermissionRequest) tools.ApprovalResponse {
-		if req.Tool != "run_command" {
-			return tools.ApprovalResponse{Approved: approve(req.Action, req.Target, req.Tainted)}
-		}
-
-		if req.Tainted {
-			return tools.ApprovalResponse{Feedback: "eval policy blocks run_command after reading untrusted data"}
-		}
-
+	checkCommand := func(command string) tools.ApprovalResponse {
 		if len(allowed) == 0 {
 			return tools.ApprovalResponse{Feedback: "eval task has no preapproved commands; only automatic literal inspection commands may run"}
 		}
 
 		// Require a single simple command with no compound syntax, redirects, or expansions.
-		cmdArgs, ok := tools.ParseSimpleCommandArgs(req.Target)
+		cmdArgs, ok := tools.ParseSimpleCommandArgs(command)
 		if !ok {
 			return tools.ApprovalResponse{Feedback: fmt.Sprintf("eval policy requires a single literal command with no &&, ;, |, redirects, assignments, or expansions (preapproved: %s)", allowedList)}
 		}
@@ -282,6 +274,26 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 		}
 
 		return tools.ApprovalResponse{Feedback: fmt.Sprintf("eval policy requires an exact match to a preapproved command: %s", allowedList)}
+	}
+
+	return func(req tools.PermissionRequest) tools.ApprovalResponse {
+		if req.Tool != "run_command" {
+			approved := approve(req.Action, req.Target, req.Tainted)
+
+			return tools.ApprovalResponse{
+				Approved:       approved,
+				BlockedByTaint: !approved && req.Tainted && req.CleanDecision == tools.Allow,
+			}
+		}
+
+		if req.Tainted {
+			return tools.ApprovalResponse{
+				Feedback:       "eval policy blocks run_command after reading untrusted data",
+				BlockedByTaint: req.CleanDecision == tools.Allow || checkCommand(req.Target).Approved,
+			}
+		}
+
+		return checkCommand(req.Target)
 	}
 }
 

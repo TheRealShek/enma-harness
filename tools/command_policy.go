@@ -102,14 +102,20 @@ func analyzeCommand(command, root, dir string, tainted bool) PermissionRequest {
 		return req
 	}
 
+	inspection := args[0] == name && safeReadCommand(args)
+
 	if tainted {
 		req.Decision = Ask
 		req.Reason = "session has read untrusted data; fresh approval required"
 
+		if inspection {
+			req.CleanDecision = Allow
+		}
+
 		return req
 	}
 
-	if args[0] == name && safeReadCommand(args) {
+	if inspection {
 		return req
 	}
 
@@ -439,6 +445,10 @@ func commandDirectory(root, dir string) (string, string, error) {
 
 	if isOutsideProjectRoot(realRoot, realDir) {
 		return "", "", fmt.Errorf("working directory must be inside the project")
+	}
+
+	if isUntrustedPath(realRoot, realDir) {
+		return "", "", fmt.Errorf("working directory is unavailable: %s", config.RunUntrustedNotice)
 	}
 
 	return realRoot, realDir, nil

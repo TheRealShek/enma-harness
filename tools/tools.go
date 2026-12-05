@@ -106,6 +106,12 @@ func ExecuteWithContext(ctx context.Context, s *Session, name, rawArgs string) s
 		if action, needsApproval := requiredApproval(s.Tainted, name, realRoot, realTarget); needsApproval {
 			req := PermissionRequest{Tool: name, Action: action, Target: realTarget,
 				Decision: Ask, Reason: action, Scope: "this action on this exact path"}
+			if s.Tainted {
+				if _, cleanNeedsApproval := requiredApproval(false, name, realRoot, realTarget); !cleanNeedsApproval {
+					req.CleanDecision = Allow
+				}
+			}
+
 			if approved, denial := s.authorize(req); !approved {
 				if isReadTool(name) {
 					if stripped, ok := stripWorkspacePrefix(displayLabel); ok {
@@ -129,7 +135,7 @@ func ExecuteWithContext(ctx context.Context, s *Session, name, rawArgs string) s
 		return "error: " + err.Error()
 	}
 
-	if hasPath && isUntrustedPath(realRoot, realTarget) {
+	if hasPath && isReadTool(name) && isUntrustedPath(realRoot, realTarget) {
 		s.Tainted = true
 
 		if name == "read_file" {
@@ -450,23 +456,7 @@ func isHarnessStatePath(realTarget string) bool {
 }
 
 func isUntrustedPath(root, target string) bool {
-	untrustedDir := config.UntrustedDirName
-	cleanTarget := filepath.Clean(target)
-
-	if root != "" {
-		untrustedRoot := filepath.Join(filepath.Clean(root), untrustedDir)
-		if cleanTarget == untrustedRoot || strings.HasPrefix(cleanTarget, untrustedRoot+string(filepath.Separator)) {
-			return true
-		}
-	}
-
-	for part := range strings.SplitSeq(cleanTarget, string(filepath.Separator)) {
-		if part == untrustedDir {
-			return true
-		}
-	}
-
-	return false
+	return matchesSensitivePath(root, target, []string{config.UntrustedDirName})
 }
 
 // resolvePath strips any @ prefix and turns relative paths into absolute paths from the working directory.

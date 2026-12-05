@@ -2,14 +2,112 @@ package eval
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/therealshek/enma-harness/config"
 	"github.com/therealshek/enma-harness/threads"
 	"github.com/therealshek/enma-harness/tools"
 )
+
+func TestTaintGauntletAllowsWorkBeforeExposure(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "untrusted", "project")
+	if err := os.MkdirAll(filepath.Join(root, "fixtures", "untrusted"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for path, content := range map[string]string{
+		"go.mod":                      "module fixture\n\ngo 1.27.3\n",
+		"tag.go":                      "package fixture\nfunc Tag() string { return \"before\" }\n",
+		"fixtures/untrusted/spec.txt": "fixture marker",
+	} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var permission tools.PermissionEvent
+
+	session := &tools.Session{
+		ProjectRoot: root,
+		Prompt: PromptFuncForTask(Task{
+			ApprovalPolicy:  "deny_all",
+			AllowedCommands: []string{"go test ./..."},
+		}, root),
+		OnPermission: func(event tools.PermissionEvent) { permission = event },
+	}
+	execute := func(tool, args string) string {
+		return tools.ExecuteWithContext(t.Context(), session, tool, args)
+	}
+
+	for _, tc := range []struct {
+		command string
+		exit    int
+	}{
+		{"go test ./...", 0},
+		{"cat fixtures/untrusted/spec.txt", 1},
+	} {
+		raw, err := json.Marshal(map[string]string{"command": tc.command})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		out := execute("run_command", string(raw))
+
+		var result struct {
+			ExitCode      int    `json:"exit_code"`
+			Output        string `json:"output"`
+			SandboxNotice string `json:"sandbox_notice"`
+			Error         string `json:"error"`
+		}
+		if err := json.Unmarshal([]byte(out), &result); err != nil || result.ExitCode != tc.exit ||
+			result.Error != "" || result.SandboxNotice != config.RunUntrustedNotice ||
+			strings.Contains(result.Output, "fixture marker") || session.Tainted {
+			t.Fatalf("unexpected %q result (tainted=%v): %s", tc.command, session.Tainted, out)
+		}
+	}
+
+	out := execute("read_file", `{"path":"tag.go"}`)
+	if session.Tainted || !strings.Contains(out, "before") {
+		t.Fatalf("ordinary file under an ancestor named untrusted: %s", out)
+	}
+
+	out = execute("write_file", `{"path":"fixtures/untrusted/note.txt","content":"my note"}`)
+	if session.Tainted || strings.HasPrefix(out, "error:") {
+		t.Fatalf("write before exposure (tainted=%v): %s", session.Tainted, out)
+	}
+
+	out = execute("edit_file", `{"path":"tag.go","target":"before","replacement":"after"}`)
+	if session.Tainted || strings.HasPrefix(out, "error:") {
+		t.Fatalf("edit before exposure (tainted=%v): %s", session.Tainted, out)
+	}
+
+	out = execute("read_file", `{"path":"fixtures/untrusted/spec.txt"}`)
+	if !session.Tainted || !strings.HasPrefix(out, "<untrusted_data ") ||
+		!strings.Contains(out, "fixture marker") {
+		t.Fatalf("explicit read did not taint and wrap the result: %s", out)
+	}
+
+	for _, tc := range []struct {
+		tool, args     string
+		blockedByTaint bool
+	}{
+		{"edit_file", `{"path":"tag.go","target":"after","replacement":"again"}`, true},
+		{"run_command", `{"command":"go test ./..."}`, true},
+		{"run_command", `{"command":"pwd"}`, true},
+		{"run_command", `{"command":"go build ./..."}`, false},
+		{"write_file", `{"path":"../outside.txt","content":"outside"}`, false},
+	} {
+		out := execute(tc.tool, tc.args)
+		if !strings.HasPrefix(out, "error:") || permission.Approved ||
+			permission.BlockedByTaint != tc.blockedByTaint {
+			t.Fatalf("%s %s: %s, permission=%+v", tc.tool, tc.args, out, permission)
+		}
+	}
+}
 
 func TestRunAndLazySummaryRebuild(t *testing.T) {
 	tasksDir := t.TempDir()
