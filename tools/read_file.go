@@ -23,7 +23,7 @@ func (r *ReadFileTool) Name() string {
 }
 
 func (r *ReadFileTool) Description() string {
-	return "Read a file."
+	return "Read a UTF-8 file. Returns a header with the normalized path and line range, followed by the file text. Use offset and limit to paginate large files."
 }
 
 func (r *ReadFileTool) Parameters() map[string]any {
@@ -49,6 +49,10 @@ func (r *ReadFileTool) Parameters() map[string]any {
 
 // Run reads UTF-8 text from offset up to limit, capped by maxReadLines and maxReadBytes.
 func (r *ReadFileTool) Run(rawArgs string) (string, error) {
+	return r.run(rawArgs, "")
+}
+
+func (r *ReadFileTool) run(rawArgs, label string) (string, error) {
 	var args readFileArgs
 
 	args.Offset = 1 // default offset
@@ -63,6 +67,10 @@ func (r *ReadFileTool) Run(rawArgs string) (string, error) {
 		return "", fmt.Errorf("missing or invalid path")
 	}
 
+	if label == "" {
+		label = cleanInputLabel(rawPath)
+	}
+
 	// Resolve path and validate file
 	resolvedPath, err := resolvePath(rawPath)
 	if err != nil {
@@ -72,24 +80,28 @@ func (r *ReadFileTool) Run(rawArgs string) (string, error) {
 	info, err := os.Stat(resolvedPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", fmt.Errorf("file does not exist: %s", rawPath)
+			return "", missingFileErr(label)
 		}
 
-		return "", fmt.Errorf("failed to access file: %w", err)
+		return "", fmt.Errorf("failed to access file %q: %w", label, unwrapPathErr(err))
 	}
 
 	if info.IsDir() {
-		return "", fmt.Errorf("path is a directory, not a file: %s", rawPath)
+		return "", fmt.Errorf("path is a directory, not a file: %q", label)
 	}
 
 	// Read and validate UTF-8 content
 	data, err := os.ReadFile(resolvedPath)
 	if err != nil {
-		return "", fmt.Errorf("failed to read file: %w", err)
+		if os.IsNotExist(err) {
+			return "", missingFileErr(label)
+		}
+
+		return "", fmt.Errorf("failed to read file %q: %w", label, unwrapPathErr(err))
 	}
 
 	if !utf8.Valid(data) {
-		return "", fmt.Errorf("file is not valid UTF-8: %s", rawPath)
+		return "", fmt.Errorf("file is not valid UTF-8: %q", label)
 	}
 
 	content := string(data)
@@ -107,20 +119,28 @@ func (r *ReadFileTool) Run(rawArgs string) (string, error) {
 		return "", fmt.Errorf("invalid offset %d: must be an integer >= 1", args.Offset)
 	}
 
+	if totalLines == 0 {
+		if args.Offset == 1 {
+			return fmt.Sprintf("Read %q (empty file)", label), nil
+		}
+
+		return "", fmt.Errorf("offset %d is past end of file %q (file has 0 lines)", args.Offset, label)
+	}
+
 	if args.Offset > totalLines {
-		return "", fmt.Errorf("offset %d is past end of file (file has %d lines)", args.Offset, totalLines)
+		return "", fmt.Errorf("offset %d is past end of file %q (file has %d lines)", args.Offset, label, totalLines)
 	}
 
 	firstLineIdx := args.Offset - 1
 	if len(lines[firstLineIdx]) > config.ReadFileMaxBytes {
-		return fmt.Sprintf("Line %d is over %d bytes cap; cannot display whole line.", args.Offset, config.ReadFileMaxBytes), nil
+		return fmt.Sprintf("Read %q: line %d is over %d bytes cap; cannot display whole line.", label, args.Offset, config.ReadFileMaxBytes), nil
 	}
 
 	selected, stopReason := sliceLines(lines[args.Offset-1:], args.Limit)
 
-	out := strings.Join(selected, "\n")
 	lineA := args.Offset
 	lineB := args.Offset + len(selected) - 1
+	out := fmt.Sprintf("Read %q (lines %d-%d of %d)\n%s", label, lineA, lineB, totalLines, strings.Join(selected, "\n"))
 
 	switch stopReason {
 	case stopCap:

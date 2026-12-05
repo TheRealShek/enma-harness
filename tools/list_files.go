@@ -22,7 +22,7 @@ func (l *ListFilesTool) Name() string {
 }
 
 func (l *ListFilesTool) Description() string {
-	return "List files in a folder. Folders end with /."
+	return "List entries in a folder (folders end with /). Returns a header with the normalized path and entry count or range. Use offset and limit to paginate."
 }
 
 func (l *ListFilesTool) Parameters() map[string]any {
@@ -47,6 +47,10 @@ func (l *ListFilesTool) Parameters() map[string]any {
 
 // Run lists directory contents, adding a trailing slash to subdirectories.
 func (l *ListFilesTool) Run(rawArgs string) (string, error) {
+	return l.run(rawArgs, "")
+}
+
+func (l *ListFilesTool) run(rawArgs, label string) (string, error) {
 	var args listFilesArgs
 
 	args.Offset = 1
@@ -60,6 +64,10 @@ func (l *ListFilesTool) Run(rawArgs string) (string, error) {
 		rawPath = "."
 	}
 
+	if label == "" {
+		label = cleanInputLabel(rawPath)
+	}
+
 	resolvedPath, err := resolvePath(rawPath)
 	if err != nil {
 		return "", err
@@ -68,19 +76,19 @@ func (l *ListFilesTool) Run(rawArgs string) (string, error) {
 	info, err := os.Stat(resolvedPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", fmt.Errorf("directory does not exist: %s", rawPath)
+			return "", fmt.Errorf("directory does not exist: %q", label)
 		}
 
-		return "", fmt.Errorf("failed to access directory: %w", err)
+		return "", fmt.Errorf("failed to access directory %q: %w", label, unwrapPathErr(err))
 	}
 
 	if !info.IsDir() {
-		return "", fmt.Errorf("path is a file, not a directory: %s", rawPath)
+		return "", fmt.Errorf("path is a file, not a directory: %q", label)
 	}
 
 	entries, err := os.ReadDir(resolvedPath)
 	if err != nil {
-		return "", fmt.Errorf("failed to read directory: %w", err)
+		return "", fmt.Errorf("failed to read directory %q: %w", label, unwrapPathErr(err))
 	}
 
 	total := len(entries)
@@ -90,11 +98,15 @@ func (l *ListFilesTool) Run(rawArgs string) (string, error) {
 	}
 
 	if total == 0 {
-		return "", nil
+		if args.Offset > 1 {
+			return "", fmt.Errorf("offset %d is past end of directory %q (has 0 entries)", args.Offset, label)
+		}
+
+		return fmt.Sprintf("List %q (empty)", label), nil
 	}
 
 	if args.Offset > total {
-		return "", fmt.Errorf("offset %d is past end of directory (has %d entries)", args.Offset, total)
+		return "", fmt.Errorf("offset %d is past end of directory %q (has %d entries)", args.Offset, label, total)
 	}
 
 	firstIdx := args.Offset - 1
@@ -126,9 +138,20 @@ func (l *ListFilesTool) Run(rawArgs string) (string, error) {
 		selected = append(selected, name)
 	}
 
-	out := strings.Join(selected, "\n")
 	entryA := args.Offset
 	entryB := args.Offset + len(selected) - 1
+
+	header := fmt.Sprintf("List %q (entries %d-%d of %d)", label, entryA, entryB, total)
+	if !stoppedBySizeCap && !stoppedByLimit && args.Offset == 1 {
+		entryWord := "entries"
+		if total == 1 {
+			entryWord = "entry"
+		}
+
+		header = fmt.Sprintf("List %q (%d %s)", label, total, entryWord)
+	}
+
+	out := header + "\n" + strings.Join(selected, "\n")
 
 	if stoppedBySizeCap {
 		out += fmt.Sprintf("\n[Showing entries %d-%d of %d]", entryA, entryB, total)

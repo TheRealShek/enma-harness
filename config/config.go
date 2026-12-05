@@ -6,7 +6,7 @@ import "time"
 const (
 	ChatCompletionsURL  = "http://localhost:11434/v1/chat/completions"
 	DefaultModel        = "qwen35-4b-32k"
-	DefaultSystemPrompt = "Answer directly. Avoid meta commentary, self-evaluation, and unnecessary explanations. Keep internal reasoning concise and minimal. Explain only when asked or when needed for clarity. Keep responses concise but complete."
+	DefaultSystemPrompt = "Answer directly. Avoid meta commentary, self-evaluation, and unnecessary explanations. Keep internal reasoning concise and minimal. Explain only when asked or when needed for clarity. Keep responses concise but complete. Use prior tool results and listed paths instead of re-reading unchanged files or retrying missing paths. After editing code, verify behavior with a targeted check or test."
 )
 
 // Context, streaming, and display settings.

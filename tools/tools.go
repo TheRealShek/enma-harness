@@ -100,7 +100,7 @@ func ExecuteWithContext(ctx context.Context, s *Session, name, rawArgs string) s
 		realRoot = filepath.Clean(s.ProjectRoot)
 	}
 
-	realTarget, normalizedArgs, hasPath := prepareToolPath(s.ProjectRoot, name, rawArgs)
+	realTarget, displayLabel, normalizedArgs, hasPath := prepareToolPath(s.ProjectRoot, name, rawArgs)
 
 	if hasPath {
 		if action, needsApproval := requiredApproval(s.Tainted, name, realRoot, realTarget); needsApproval {
@@ -112,7 +112,13 @@ func ExecuteWithContext(ctx context.Context, s *Session, name, rawArgs string) s
 		}
 	}
 
-	out, err := t.Run(normalizedArgs)
+	var out string
+	if lt, ok := t.(labeledTool); ok && hasPath {
+		out, err = lt.run(normalizedArgs, displayLabel)
+	} else {
+		out, err = t.Run(normalizedArgs)
+	}
+
 	if err != nil {
 		return "error: " + err.Error()
 	}
@@ -128,6 +134,10 @@ func ExecuteWithContext(ctx context.Context, s *Session, name, rawArgs string) s
 	}
 
 	return out
+}
+
+type labeledTool interface {
+	run(rawArgs, label string) (string, error)
 }
 
 func findTool(name string) Tool {
@@ -199,10 +209,10 @@ func isReadTool(name string) bool {
 }
 
 // prepareToolPath resolves any path argument against projectRoot and rewrites relative paths in rawArgs to absolute paths.
-func prepareToolPath(projectRoot, toolName, rawArgs string) (string, string, bool) {
+func prepareToolPath(projectRoot, toolName, rawArgs string) (string, string, string, bool) {
 	var payload map[string]any
 	if err := json.Unmarshal([]byte(rawArgs), &payload); err != nil {
-		return "", rawArgs, false
+		return "", "", rawArgs, false
 	}
 
 	if payload == nil {
@@ -214,7 +224,7 @@ func prepareToolPath(projectRoot, toolName, rawArgs string) (string, string, boo
 
 	if trimmed == "" {
 		if toolName != "list_files" {
-			return "", rawArgs, false
+			return "", "", rawArgs, false
 		}
 
 		trimmed = "."
@@ -222,13 +232,15 @@ func prepareToolPath(projectRoot, toolName, rawArgs string) (string, string, boo
 
 	resolved, err := resolvePathInRoot(projectRoot, trimmed)
 	if err != nil {
-		return "", rawArgs, false
+		return "", "", rawArgs, false
 	}
 
 	realPath, err := resolveRealPath(resolved)
 	if err != nil {
 		realPath = resolved
 	}
+
+	displayLabel := formatDisplayPath(projectRoot, resolved)
 
 	if projectRoot != "" {
 		payload["path"] = resolved
@@ -237,7 +249,53 @@ func prepareToolPath(projectRoot, toolName, rawArgs string) (string, string, boo
 		}
 	}
 
-	return realPath, rawArgs, true
+	return realPath, displayLabel, rawArgs, true
+}
+
+// unwrapPathErr strips os.PathError so wrapped errors do not echo rewritten absolute paths.
+func unwrapPathErr(err error) error {
+	var pe *os.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+
+	return err
+}
+
+// missingFileErr formats a missing-file error with a list_files hint for the parent directory.
+func missingFileErr(label string) error {
+	parent := filepath.Dir(label)
+	if parent == "" {
+		parent = "."
+	}
+
+	return fmt.Errorf("file does not exist: %q (use list_files on %q to check existing files)", label, parent)
+}
+
+// formatDisplayPath returns a clean project-relative label for in-project paths, or a clean absolute path otherwise.
+func formatDisplayPath(projectRoot, resolvedPath string) string {
+	cleanTarget := filepath.Clean(resolvedPath)
+	if projectRoot == "" {
+		return cleanTarget
+	}
+
+	cleanRoot := filepath.Clean(projectRoot)
+	rel, err := filepath.Rel(cleanRoot, cleanTarget)
+	if err != nil || isOutsideProjectRoot(cleanRoot, cleanTarget) {
+		return cleanTarget
+	}
+
+	return filepath.ToSlash(rel)
+}
+
+// cleanInputLabel normalizes a raw path argument for display when no project root is provided.
+func cleanInputLabel(rawPath string) string {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(rawPath), "@")
+	if trimmed == "" {
+		return "."
+	}
+
+	return filepath.ToSlash(filepath.Clean(trimmed))
 }
 
 // resolveRealPath resolves symlinks via the nearest existing ancestor so new or nested paths cannot hide their target.

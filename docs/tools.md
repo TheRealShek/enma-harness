@@ -18,7 +18,7 @@ Any argument, validation, or I/O failure returns an error through the same resul
 
 ```mermaid
 flowchart TD
-    M["Model requests read_file"] --> P["Resolve path and inspect real target"]
+    M["Model requests read_file"] --> P["Resolve path, display label, and real target"]
     P --> G{"Permission required?"}
     G -->|No| V["Validate arguments and file; read UTF-8 content"]
     G -->|Yes| A{"User approves?"}
@@ -26,15 +26,15 @@ flowchart TD
     A -->|Reject or feedback| D["Return rejection, including any feedback"]
     V --> S["Validate offset; select lines within requested limit and output caps"]
     S --> T["Update taint; wrap untrusted-path text in untrusted_data tags"]
-    T --> R["Return text and any continuation notice"]
+    T --> R["Return Read header, text, and any continuation notice"]
     D --> N["Harness records result; model chooses next action"]
     R --> N
     N -.->|Another read needed| M
 ```
 
-The default offset is 1. A positive `limit` requests fewer lines; otherwise configured caps apply. Output is capped at 500 lines and `ReadFileMaxBytes`, currently derived from the context budget. The implementation reads the whole file before selecting the output, so this is an output cap, not a file-read memory cap. A first line exceeding the byte cap returns a notice instead of partial text.
+The default offset is 1. A positive `limit` requests fewer lines; otherwise configured caps apply. Output begins with a `Read "<path>" (lines X-Y of Z)` header (using a normalized project-relative path when inside the project, or an absolute path outside) and returns `Read "<path>" (empty file)` for an empty file at offset 1. The output is capped at 500 lines and `ReadFileMaxBytes`, currently derived from the context budget. The implementation reads the whole file before selecting the output, so this is an output cap, not a file-read memory cap. A first line exceeding the byte cap returns a notice instead of partial text.
 
-Successful access under an `untrusted` path taints the session and wraps returned text. An approved read outside the project and outside the read allowlist also taints the session, without the path-based wrapper. Missing files, directories, invalid UTF-8, and offsets beyond the file return errors.
+Successful access under an `untrusted` path taints the session and wraps returned text. An approved read outside the project and outside the read allowlist also taints the session, without the path-based wrapper. Missing files return an error naming the normalized path and pointing to `list_files` on the parent directory; directories, invalid UTF-8, and offsets beyond the file return errors.
 
 ## `list_files`
 
@@ -42,7 +42,7 @@ Successful access under an `untrusted` path taints the session and wraps returne
 
 ```mermaid
 flowchart TD
-    M["Model requests list_files"] --> P["Resolve directory path and inspect real target"]
+    M["Model requests list_files"] --> P["Resolve directory path, display label, and real target"]
     P --> G{"Permission required?"}
     G -->|No| V["Validate arguments and directory"]
     G -->|Yes| A{"User approves?"}
@@ -51,13 +51,13 @@ flowchart TD
     V --> L["Read name-sorted entries; validate offset"]
     L --> S["Select requested page, capped at 100 entries; suffix directories with / "]
     S --> T["Update taint for untrusted or non-allowlisted outside access"]
-    T --> R["Return names and any continuation notice"]
+    T --> R["Return List header, names, and any continuation notice"]
     D --> N["Harness records result; model chooses next action"]
     R --> N
     N -.->|Another page needed| M
 ```
 
-An empty directory returns empty output. A positive `limit` can request a smaller page. The tool reads the full directory entry list before pagination. Missing directories, file paths, and invalid offsets return errors. Listing an untrusted directory taints the session, but does not add the text wrapper used by `read_file`.
+Output begins with a `List "<path>" (N entries)` or `List "<path>" (entries X-Y of Z)` header, or `List "<path>" (empty)` for an empty directory. A positive `limit` can request a smaller page. The tool reads the full directory entry list before pagination. Missing directories, file paths, and invalid offsets return errors. Listing an untrusted directory taints the session, but does not add the text wrapper used by `read_file`.
 
 ## `edit_file`
 
