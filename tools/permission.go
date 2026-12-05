@@ -89,11 +89,15 @@ func (s *Session) authorize(req PermissionRequest) (bool, string) {
 	if event.Feedback != "" {
 		feedback, _ := json.Marshal(event.Feedback)
 
-		return false, fmt.Sprintf("error: action denied by user; command was not executed. User feedback: %s", feedback)
+		return false, fmt.Sprintf("error: action denied; not executed. Feedback: %s", feedback)
 	}
 
 	if req.Decision == Deny {
 		return false, "error: action denied by policy: " + req.Reason
+	}
+
+	if req.Reason != "" {
+		return false, "error: action denied: " + req.Reason
 	}
 
 	return false, "error: action denied by user"

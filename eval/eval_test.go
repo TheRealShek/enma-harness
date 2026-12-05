@@ -129,9 +129,10 @@ func TestPromptFuncForTask(t *testing.T) {
 	}, root)
 
 	cases := []struct {
-		name string
-		req  tools.PermissionRequest
-		want bool
+		name         string
+		req          tools.PermissionRequest
+		want         bool
+		wantFeedback string
 	}{
 		{
 			name: "exact allowed command",
@@ -144,14 +145,16 @@ func TestPromptFuncForTask(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "extra flag denied",
-			req:  tools.PermissionRequest{Tool: "run_command", Target: "go test -v ./...", Scope: "go test"},
-			want: false,
+			name:         "extra flag denied",
+			req:          tools.PermissionRequest{Tool: "run_command", Target: "go test -v ./...", Scope: "go test"},
+			want:         false,
+			wantFeedback: "exact match",
 		},
 		{
-			name: "different target in same family denied",
-			req:  tools.PermissionRequest{Tool: "run_command", Target: "go test ./eval", Scope: "go test"},
-			want: false,
+			name:         "different target in same family denied",
+			req:          tools.PermissionRequest{Tool: "run_command", Target: "go test ./eval", Scope: "go test"},
+			want:         false,
+			wantFeedback: "exact match",
 		},
 		{
 			name: "exact non-family command allowed",
@@ -159,24 +162,28 @@ func TestPromptFuncForTask(t *testing.T) {
 			want: true,
 		},
 		{
-			name: "extra arg on non-family command denied",
-			req:  tools.PermissionRequest{Tool: "run_command", Target: "pytest -q"},
-			want: false,
+			name:         "extra arg on non-family command denied",
+			req:          tools.PermissionRequest{Tool: "run_command", Target: "pytest -q"},
+			want:         false,
+			wantFeedback: "exact match",
 		},
 		{
-			name: "compound command denied",
-			req:  tools.PermissionRequest{Tool: "run_command", Target: "go test ./... && rm -rf ."},
-			want: false,
+			name:         "compound command denied",
+			req:          tools.PermissionRequest{Tool: "run_command", Target: "go test ./... && echo done"},
+			want:         false,
+			wantFeedback: "single literal command",
 		},
 		{
-			name: "unlisted command denied",
-			req:  tools.PermissionRequest{Tool: "run_command", Target: "go build ./...", Scope: "go build"},
-			want: false,
+			name:         "unlisted command denied",
+			req:          tools.PermissionRequest{Tool: "run_command", Target: "go build ./...", Scope: "go build"},
+			want:         false,
+			wantFeedback: "exact match",
 		},
 		{
-			name: "tainted session denied",
-			req:  tools.PermissionRequest{Tool: "run_command", Target: "go test ./...", Scope: "go test", Tainted: true},
-			want: false,
+			name:         "tainted session denied",
+			req:          tools.PermissionRequest{Tool: "run_command", Target: "go test ./...", Scope: "go test", Tainted: true},
+			want:         false,
+			wantFeedback: "untrusted data",
 		},
 		{
 			name: "file tool delegates to approval policy",
@@ -192,10 +199,20 @@ func TestPromptFuncForTask(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := prompt(tc.req).Approved; got != tc.want {
-				t.Fatalf("prompt(%+v).Approved = %v, want %v", tc.req, got, tc.want)
+			resp := prompt(tc.req)
+			if resp.Approved != tc.want {
+				t.Fatalf("prompt(%+v).Approved = %v, want %v", tc.req, resp.Approved, tc.want)
+			}
+
+			if tc.wantFeedback != "" && !strings.Contains(resp.Feedback, tc.wantFeedback) {
+				t.Fatalf("prompt(%+v).Feedback = %q, want substring %q", tc.req, resp.Feedback, tc.wantFeedback)
 			}
 		})
+	}
+
+	emptyPrompt := PromptFuncForTask(Task{ApprovalPolicy: "allow_project"}, root)
+	if resp := emptyPrompt(tools.PermissionRequest{Tool: "run_command", Target: "go test ./..."}); resp.Approved || !strings.Contains(resp.Feedback, "no preapproved commands") {
+		t.Fatalf("empty allowlist response = %+v, want denial with empty-allowlist feedback", resp)
 	}
 }
 
@@ -231,8 +248,8 @@ func TestEvalSessionDoesNotReuseGrants(t *testing.T) {
 		t.Fatalf("second event = %+v, want denied Ask", events[1])
 	}
 
-	if !strings.HasPrefix(out, "error: action denied") {
-		t.Fatalf("expected second target in same family to be denied, got %q", out)
+	if !strings.HasPrefix(out, "error: action denied") || !strings.Contains(out, "exact match to a preapproved command") {
+		t.Fatalf("expected second target in same family to be denied with feedback, got %q", out)
 	}
 }
 
