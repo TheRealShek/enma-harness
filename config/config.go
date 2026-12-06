@@ -103,11 +103,13 @@ var (
 
 // OpenCode baseline runtime and artifact limits.
 const (
-	OpenCodeBinary         = "opencode"
-	OpenCodeVersion        = "opencode v2.4.5"
-	OpenCodeChatPath       = "/v1/chat/completions"
-	OpenCodeRelayAddress   = "127.0.0.1:11434"
-	OpenCodeStartupTimeout = 10 * time.Second
-	OpenCodeTraceBytes     = 16 * 1024 * 1024
-	OpenCodeOutputTokens   = 4096
+	OpenCodeBinary              = "opencode"
+	OpenCodeVersion             = "opencode v2.4.5"
+	OpenCodeChatPath            = "/v1/chat/completions"
+	OpenCodeRelayAddress        = "127.0.0.1:11434"
+	OpenCodeStartupTimeout      = 10 * time.Second
+	OpenCodeTraceBytes          = 16 * 1024 * 1024
+	OpenCodeOutputTokens        = 4096
+	OpenCodeShellDisabledNotice = "Shell policy: shell commands are disabled for this task. Use read, glob, and grep to inspect files."
+	OpenCodeShellPolicyFormat   = "Shell policy: only these exact commands are permitted from %s (no extra flags, pipes, redirects, or cd): %s. Use workdir %q if needed, and use read, glob, and grep to inspect files."
 )

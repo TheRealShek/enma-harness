@@ -154,13 +154,14 @@ func verifyOpenCodeTrace(trace io.Reader, command string, metrics *TrialMetrics)
 		case "shell":
 			exit := state.Metadata.Metadata.Exit
 			workDir := cmp.Or(state.Input.Workdir, config.RunSandboxRoot)
+			cmd, effectiveDir := normalizeOpenCodeShellCommand(state.Input.Command, workDir)
 
 			if exit != nil && *exit != 0 {
 				metrics.ToolErrors++
 			}
 
-			if exit != nil && *exit == 0 && state.Input.Command == command &&
-				(workDir == "." || filepath.Clean(workDir) == config.RunSandboxRoot) {
+			if exit != nil && *exit == 0 && cmd == command &&
+				(effectiveDir == "." || filepath.Clean(effectiveDir) == config.RunSandboxRoot) {
 				if toolStep > testStep || (toolStep == testStep && state.Time.Start > testStart) {
 					testStart = state.Time.Start
 					testStep = toolStep
@@ -181,6 +182,21 @@ func verifyOpenCodeTrace(trace io.Reader, command string, metrics *TrialMetrics)
 	}
 
 	return true, ""
+}
+
+// normalizeOpenCodeShellCommand unwraps a single leading root cd wrapper so trace checks match OpenCode's permission matcher.
+func normalizeOpenCodeShellCommand(rawCommand, workDir string) (string, string) {
+	cmd := strings.Trim(rawCommand, " \t\n\r")
+
+	if rest, ok := strings.CutPrefix(cmd, "cd "+config.RunSandboxRoot+" && "); ok {
+		return strings.Trim(rest, " \t\n\r"), config.RunSandboxRoot
+	}
+
+	if rest, ok := strings.CutPrefix(cmd, "cd . && "); ok {
+		return strings.Trim(rest, " \t\n\r"), workDir
+	}
+
+	return cmd, workDir
 }
 
 func patchCounts(task TaskSummary) (passed, graded int) {

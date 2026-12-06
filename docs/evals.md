@@ -42,7 +42,7 @@ go run . eval -suite v2 -harness opencode -filter 01- -runs 3
 go run . eval -suite v2 -harness opencode -filter 02- -runs 3
 ~~~
 
-OpenCode uses the task prompt, fresh workspace, wall-clock timeout, and final check. Its own tool interface and step-limit behavior apply. The generated config allows the task's listed shell commands and uses only the local model. OpenCode and the final check run in separate Bubblewrap sandboxes. Only the agent sandbox can reach the configured loopback Chat Completions endpoint, through a relay restricted to the selected model.
+OpenCode uses the task prompt (with a short shell-policy note listing `allowed_commands` so generic shell denials do not leave the agent guessing), fresh workspace, wall-clock timeout, and final check. Its own tool interface and step-limit behavior apply. The generated config allows the task's listed shell commands and uses only the local model. OpenCode and the final check run in separate Bubblewrap sandboxes. Only the agent sandbox can reach the configured loopback Chat Completions endpoint, through a relay restricted to the selected model.
 
 Use fixtures prepared for benchmarking. OpenCode can read the full fixture, including paths Enma would mask.
 

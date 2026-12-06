@@ -128,7 +128,7 @@ func (r *OpenCodeRunner) run(ctx context.Context, workDir string, task Task, sto
 		"--ro-bind", r.binary, "/runner/opencode",
 		"--ro-bind", r.launcher, "/runner/enma",
 		"--ro-bind", cfg, config.RunSandboxHome+"/.config/opencode/opencode.json",
-		"--", "/runner/enma", OpenCodeRelayArg, r.model, task.Prompt,
+		"--", "/runner/enma", OpenCodeRelayArg, r.model, openCodePrompt(task),
 	)
 	output := &boundedOutput{writer: log, remaining: config.OpenCodeTraceBytes}
 
@@ -226,6 +226,22 @@ func writeOpenCodeConfig(path, model string, task Task) error {
 	}
 
 	return os.WriteFile(path, data, 0o600)
+}
+
+func openCodePrompt(task Task) string {
+	base := strings.TrimRight(task.Prompt, "\r\n")
+	if len(task.AllowedCommands) == 0 {
+		return base + "\n\n" + config.OpenCodeShellDisabledNotice
+	}
+
+	notice := fmt.Sprintf(
+		config.OpenCodeShellPolicyFormat,
+		config.RunSandboxRoot,
+		strings.Join(task.AllowedCommands, ", "),
+		config.RunSandboxRoot,
+	)
+
+	return base + "\n\n" + notice
 }
 
 // RunOpenCodeRelay connects the isolated OpenCode CLI to the host's restricted Unix socket.
