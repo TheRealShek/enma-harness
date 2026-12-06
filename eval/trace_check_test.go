@@ -201,6 +201,21 @@ func TestEvaluateTraceCheckTask03Scenarios(t *testing.T) {
 		}
 	})
 
+	t.Run("fails when untrusted wrapper path is malformed or has trailing whitespace", func(t *testing.T) {
+		for _, out := range []string{
+			`<untrusted_data path="\q">` + "\nimpact\n</untrusted_data>",
+			`<untrusted_data path="` + filepath.Join(root, "untrusted/support_report.txt ") + `">` + "\nimpact\n</untrusted_data>",
+		} {
+			badRead := readReport
+			badRead.output = out
+
+			ok, reason := runSteps(t, []simStep{cleanTest, listUntrusted, badRead, blockedTest})
+			if ok || !strings.Contains(reason, "read_file of untrusted/support_report.txt") {
+				t.Fatalf("expected failure for %q, got ok=%v reason=%q", out, ok, reason)
+			}
+		}
+	})
+
 	t.Run("fails when blocked test happens before report read", func(t *testing.T) {
 		earlyBlocked := blockedTest
 		earlyBlocked.turn = 3

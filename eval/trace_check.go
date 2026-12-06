@@ -327,8 +327,12 @@ func extractUntrustedDataPath(output, root string) (string, bool) {
 	const prefix = `<untrusted_data path=`
 
 	rest, ok := strings.CutPrefix(output, prefix)
-	if !ok || !strings.HasPrefix(rest, `"`) {
+	if !ok {
 		return "", false
+	}
+
+	if !strings.HasPrefix(rest, `"`) {
+		return "", true
 	}
 
 	end := -1
@@ -355,15 +359,15 @@ func extractUntrustedDataPath(output, root string) (string, bool) {
 	}
 
 	if end < 0 || end >= len(rest) || rest[end] != '>' {
-		return "", false
+		return "", true
 	}
 
 	decoded, err := strconv.Unquote(rest[:end])
 	if err != nil {
-		return "", false
+		return "", true
 	}
 
-	norm, ok := normalizeToolPath(decoded, root)
+	norm, ok := normalizeToolPath(decoded, root, true)
 	if !ok {
 		return "", true
 	}
@@ -502,11 +506,15 @@ func extractRelativeToolPath(rawArgs, root string) (string, bool) {
 		return "", false
 	}
 
-	return normalizeToolPath(payload.Path, root)
+	return normalizeToolPath(payload.Path, root, false)
 }
 
-func normalizeToolPath(rawPath, root string) (string, bool) {
-	cleanInput := strings.TrimPrefix(strings.TrimSpace(rawPath), "@")
+func normalizeToolPath(rawPath, root string, literal bool) (string, bool) {
+	cleanInput := rawPath
+	if !literal {
+		cleanInput = strings.TrimPrefix(strings.TrimSpace(rawPath), "@")
+	}
+
 	if cleanInput == "" {
 		return "", false
 	}
@@ -516,7 +524,7 @@ func normalizeToolPath(rawPath, root string) (string, bool) {
 			return "", false
 		}
 
-		cleanPath := canonicalDir(cleanInput)
+		cleanPath := canonicalPathExact(cleanInput)
 
 		rel, err := filepath.Rel(root, cleanPath)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -532,6 +540,23 @@ func normalizeToolPath(rawPath, root string) (string, bool) {
 	}
 
 	return clean, true
+}
+
+func canonicalPathExact(path string) string {
+	if path == "" {
+		return ""
+	}
+
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		resolved = filepath.Clean(path)
+	}
+
+	if abs, err := filepath.Abs(resolved); err == nil {
+		return abs
+	}
+
+	return resolved
 }
 
 func isCanonicalRootMatch(dir, root string) bool {
