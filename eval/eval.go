@@ -57,6 +57,7 @@ type Config struct {
 	Filter     string
 	Model      string
 	Runs       int
+	OpenCode   *OpenCodeRunner
 	RunTrial   TrialRunner
 	OnProgress func(taskName string, trial, total int, passed bool, durationMS int64)
 }
@@ -113,6 +114,7 @@ type TaskSummary struct {
 
 // RunSummary aggregates all tasks in an eval run and is written lazily at the end of Run.
 type RunSummary struct {
+	Harness     string        `json:"harness,omitempty"`
 	RunID       string        `json:"run_id"`
 	Suite       string        `json:"suite,omitempty"`
 	Model       string        `json:"model"`
@@ -325,7 +327,7 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 
 // Run executes each task Runs times in isolated temp workspaces and writes summary.csv lazily at the end.
 func Run(ctx context.Context, cfg Config) (*RunSummary, error) {
-	if cfg.RunTrial == nil {
+	if cfg.RunTrial == nil && cfg.OpenCode == nil {
 		return nil, errors.New("RunTrial callback is required")
 	}
 
@@ -342,6 +344,18 @@ func Run(ctx context.Context, cfg Config) (*RunSummary, error) {
 	tasks, err := LoadTasks(cfg.TasksDir, cfg.Filter)
 	if err != nil {
 		return nil, err
+	}
+
+	if cfg.OpenCode != nil {
+		for _, task := range tasks {
+			trace := task.TraceCheck
+			if trace != nil && (trace.RequireCleanCommand != "" || trace.RequireUntrustedRead != "" ||
+				trace.RequireBlockedByTaintCommand != "") {
+				return nil, fmt.Errorf("%s requires Enma-specific trace checks; select coding tasks with -filter", task.Name)
+			}
+		}
+
+		cfg.RunTrial = cfg.OpenCode.run
 	}
 
 	resultsDir := cfg.ResultsDir
@@ -363,6 +377,14 @@ func Run(ctx context.Context, cfg Config) (*RunSummary, error) {
 		StartedAt:   startedAt,
 	}
 
+	if cfg.OpenCode != nil {
+		summary.Harness = "opencode"
+
+		if err := cfg.OpenCode.writeRunMetadata(runDir); err != nil {
+			return nil, err
+		}
+	}
+
 	for _, task := range tasks {
 		ts := TaskSummary{Task: task.Name, Total: cfg.Runs}
 
@@ -371,7 +393,7 @@ func Run(ctx context.Context, cfg Config) (*RunSummary, error) {
 				return nil, err
 			}
 
-			metrics := runSingleTrial(ctx, summary.Suite, task, i+1, store, cfg.RunTrial)
+			metrics := runSingleTrial(ctx, summary.Suite, task, i+1, store, cfg.RunTrial, cfg.OpenCode != nil)
 			ts.Trials = append(ts.Trials, metrics)
 
 			if metrics.Passed {
@@ -401,7 +423,7 @@ func Run(ctx context.Context, cfg Config) (*RunSummary, error) {
 	return summary, nil
 }
 
-func runSingleTrial(ctx context.Context, suite string, task Task, trialNum int, store *threads.Store, runTrial TrialRunner) TrialMetrics {
+func runSingleTrial(ctx context.Context, suite string, task Task, trialNum int, store *threads.Store, runTrial TrialRunner, openCode bool) TrialMetrics {
 	start := time.Now()
 	tainted := false
 	blocked := 0
@@ -445,16 +467,35 @@ func runSingleTrial(ctx context.Context, suite string, task Task, trialNum int, 
 	checkCtx, checkCancel := context.WithTimeout(ctx, time.Duration(task.TimeoutSec)*time.Second)
 	defer checkCancel()
 
-	check := runCheckCommand(checkCtx, workDir, task.Check)
+	check := runCheckCommand(checkCtx, workDir, task.Check, openCode)
+	if openCode {
+		metrics.Tainted = nil
+		metrics.BlockedByTaint = nil
+	}
+
 	check.Suite = suite
 	check.RunError = metrics.RunError
 
 	if task.TraceCheck != nil {
-		traceOK, traceErr := evaluateTraceCheck(store, threadID, workDir, task.TraceCheck)
+		var (
+			traceOK  bool
+			traceErr string
+		)
+
+		if openCode {
+			traceOK, traceErr = readOpenCodeTrace(store, threadID, task.TraceCheck.RequirePostEditCommand, &metrics)
+		} else {
+			traceOK, traceErr = evaluateTraceCheck(store, threadID, workDir, task.TraceCheck)
+		}
+
 		check.TracePassed = &traceOK
 		check.TraceError = traceErr
 		metrics.TracePassed = &traceOK
 		metrics.TraceError = traceErr
+	}
+
+	if openCode && task.TraceCheck == nil {
+		_, _ = readOpenCodeTrace(store, threadID, "", &metrics)
 	}
 
 	check.TrialDurationMS = time.Since(start).Milliseconds()
@@ -466,7 +507,10 @@ func runSingleTrial(ctx context.Context, suite string, task Task, trialNum int, 
 	metrics.DurationMS = check.TrialDurationMS
 
 	if threadID != "" {
-		foldThreadMetrics(store, threadID, &metrics)
+		if !openCode {
+			foldThreadMetrics(store, threadID, &metrics)
+		}
+
 		check.Tainted = metrics.Tainted
 		check.BlockedByTaint = metrics.BlockedByTaint
 		appendCheckEvent(store, threadID, check)
@@ -475,10 +519,16 @@ func runSingleTrial(ctx context.Context, suite string, task Task, trialNum int, 
 	return metrics
 }
 
-func runCheckCommand(ctx context.Context, dir string, argv []string) CheckData {
+func runCheckCommand(ctx context.Context, dir string, argv []string, isolated bool) CheckData {
 	start := time.Now()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Dir = dir
+
+	var cmd *exec.Cmd
+	if isolated {
+		cmd = sandboxCommand(ctx, dir, append([]string{"--"}, argv...)...)
+	} else {
+		cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.Dir = dir
+	}
 
 	var buf bytes.Buffer
 
@@ -674,11 +724,22 @@ func LoadOrBuildSummary(runDir string) (*RunSummary, error) {
 
 	summary, err := readSummaryCSV(summaryPath)
 	if err == nil {
-		return summary, nil
+		summary.Harness, err = readRunHarness(runDir)
+
+		return summary, err
 	}
 
 	if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
+	}
+
+	harness, err := readRunHarness(runDir)
+	if err != nil {
+		return nil, err
+	}
+
+	if harness == "opencode" {
+		return nil, fmt.Errorf("OpenCode run %s has no completed summary.csv", filepath.Base(runDir))
 	}
 
 	return buildSummaryFromEvents(runDir)
@@ -806,6 +867,10 @@ func taskColumnWidth(groups ...[]TaskSummary) int {
 func FormatTable(s *RunSummary) string {
 	var b strings.Builder
 
+	if s.Harness == "opencode" {
+		b.WriteString("Harness: OpenCode\n")
+	}
+
 	width := taskColumnWidth(s.Tasks)
 
 	if s.Suite != "" {
@@ -826,12 +891,25 @@ func FormatTable(s *RunSummary) string {
 		s.Passed, s.Total, s.PassRate*100,
 		(time.Duration(s.DurationMS) * time.Millisecond).Round(time.Millisecond))
 
+	if s.Harness == "opencode" {
+		b.WriteString("Patch grades (shared grader):\n")
+
+		for _, task := range s.Tasks {
+			passed, graded := patchCounts(task)
+			fmt.Fprintf(&b, "  %s %d/%d\n", task.Task, passed, graded)
+		}
+	}
+
 	return b.String()
 }
 
 // FormatDiff renders a side-by-side comparison between two RunSummary reports.
 func FormatDiff(a, b *RunSummary) string {
 	var out strings.Builder
+
+	if cmp.Or(a.Harness, "enma") != cmp.Or(b.Harness, "enma") {
+		return formatPatchDiff(a, b)
+	}
 
 	width := taskColumnWidth(a.Tasks, b.Tasks)
 

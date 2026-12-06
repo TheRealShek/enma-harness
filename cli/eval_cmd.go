@@ -19,6 +19,7 @@ import (
 // RunEvalCommand parses flags and executes `enma eval` or `-diff`, returning a process exit code.
 func RunEvalCommand(args []string) int {
 	fs := flag.NewFlagSet("eval", flag.ContinueOnError)
+	runnerName := fs.String("harness", "enma", "agent to evaluate (enma or opencode)")
 	suite := fs.String("suite", "", "eval suite name under "+config.DefaultEvalsDir)
 	tasksDir := fs.String("tasks", "", "path to eval tasks directory")
 	resultsDir := fs.String("results", "", "path to eval results directory")
@@ -45,7 +46,27 @@ func RunEvalCommand(args []string) int {
 		return runEvalDiff(*diffArg, resolvedResults)
 	}
 
-	summary, err := eval.Run(context.Background(), eval.Config{
+	ctx := context.Background()
+
+	var openCode *eval.OpenCodeRunner
+
+	switch *runnerName {
+	case "enma":
+	case "opencode":
+		openCode, err = eval.NewOpenCodeRunner(ctx, *model, *apiURL)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, styleError("OpenCode setup:"), err)
+
+			return 1
+		}
+	default:
+		fmt.Fprintln(os.Stderr, styleError("Eval usage:"), "harness must be enma or opencode")
+
+		return 2
+	}
+
+	summary, err := eval.Run(ctx, eval.Config{
+		OpenCode:   openCode,
 		Suite:      resolvedSuite,
 		TasksDir:   resolvedTasks,
 		ResultsDir: resolvedResults,

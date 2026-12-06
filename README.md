@@ -23,4 +23,4 @@ Run `go test -race ./...`. Shell execution and its integration tests require Lin
 
 - [Tools](docs/tools.md) covers tool flows and approvals.
 - [Architecture](docs/architecture.md) explains the harness and sandbox limits.
-- [Evals](docs/evals.md) explains how to run benchmarks.
+- [Evals](docs/evals.md) explains how to run benchmarks with Enma or the OpenCode baseline.

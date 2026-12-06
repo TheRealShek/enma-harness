@@ -100,3 +100,14 @@ var (
 	RunRuntimePaths        = []string{"/usr", "/bin", "/lib", "/lib64"}
 	RunHiddenNames         = []string{".ssh", ".aws", ".azure", ".kube", ".gnupg", ".docker", ".config", ".netrc", ".npmrc", ".pypirc", ".git-credentials"}
 )
+
+// OpenCode baseline runtime and artifact limits.
+const (
+	OpenCodeBinary         = "opencode"
+	OpenCodeVersion        = "opencode v2.4.5"
+	OpenCodeChatPath       = "/v1/chat/completions"
+	OpenCodeRelayAddress   = "127.0.0.1:11434"
+	OpenCodeStartupTimeout = 10 * time.Second
+	OpenCodeTraceBytes     = 16 * 1024 * 1024
+	OpenCodeOutputTokens   = 4096
+)

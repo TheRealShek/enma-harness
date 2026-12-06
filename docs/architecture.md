@@ -81,3 +81,7 @@ Keeping `meta.json` separate from `events.jsonl` lets `/rename` and taint update
 ## 5. Runner and CLI loop (`harness/runner.go`, `cli/`, `main.go`)
 
 `harness/runner.go` decouples the prompt-model-tool loop (`Runner.RunPrompt`) from terminal I/O so it can run both interactively and headless. `cli/interactive.go` and `cli/commands.go` wire `threads.Store`, `tools.Session`, and `Runner` for the `You:` loop, while `cli/eval_cmd.go` drives `eval/`. `main.go` dispatches `eval` vs. interactive mode. No thread folder is created on disk until you send a real prompt, so slash-only sessions (`/threads`, `/resume`, `/rename`, `/new`) leave nothing behind.
+
+## External eval agent
+
+The eval runner can delegate a trial to OpenCode. It launches the pinned standalone CLI in a Bubblewrap namespace with fresh state, and a local relay forwards model requests to the configured Chat Completions endpoint. The evaluator reads the external tool trace and runs the fixture check separately with no network connection.
