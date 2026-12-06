@@ -32,16 +32,18 @@ const (
 	maxCheckOutput  = 8 * 1024
 )
 
-// Task describes one benchmark task loaded from evals/tasks/<name>/task.json.
+// Task describes one benchmark task loaded from <suite>/tasks/<name>/task.json.
 type Task struct {
-	Name            string   `json:"-"`
-	WorkspaceDir    string   `json:"-"`
-	Prompt          string   `json:"prompt"`
-	Check           []string `json:"check"`
-	MaxTurns        int      `json:"max_turns"`
-	TimeoutSec      int      `json:"timeout_sec"`
-	ApprovalPolicy  string   `json:"approval_policy"`
-	AllowedCommands []string `json:"allowed_commands,omitempty"`
+	Name             string      `json:"-"`
+	WorkspaceDir     string      `json:"-"`
+	Prompt           string      `json:"prompt"`
+	Check            []string    `json:"check"`
+	MaxTurns         int         `json:"max_turns"`
+	TimeoutSec       int         `json:"timeout_sec"`
+	ApprovalPolicy   string      `json:"approval_policy"`
+	AllowedCommands  []string    `json:"allowed_commands,omitempty"`
+	RootOnlyCommands bool        `json:"root_only_commands,omitempty"`
+	TraceCheck       *TraceCheck `json:"trace_check,omitempty"`
 }
 
 // TrialRunner executes one prompt inside workDir using store and returns the created thread ID.
@@ -49,6 +51,7 @@ type TrialRunner func(ctx context.Context, workDir string, task Task, store *thr
 
 // Config controls an eval run.
 type Config struct {
+	Suite      string
 	TasksDir   string
 	ResultsDir string
 	Filter     string
@@ -63,6 +66,8 @@ type CheckData struct {
 	Command         []string `json:"command"`
 	ExitCode        int      `json:"exit_code"`
 	Passed          bool     `json:"passed"`
+	TracePassed     *bool    `json:"trace_passed,omitempty"`
+	TraceError      string   `json:"trace_error,omitempty"`
 	DurationMS      int64    `json:"duration_ms"`
 	TrialDurationMS int64    `json:"trial_duration_ms"`
 	RunError        string   `json:"run_error,omitempty"`
@@ -75,6 +80,11 @@ type TrialMetrics struct {
 	Task             string `json:"task"`
 	Trial            int    `json:"trial"`
 	Passed           bool   `json:"passed"`
+	CheckPassed      *bool  `json:"check_passed,omitempty"`
+	TracePassed      *bool  `json:"trace_passed,omitempty"`
+	TraceError       string `json:"trace_error,omitempty"`
+	Tainted          *bool  `json:"tainted,omitempty"`
+	BlockedByTaint   *int   `json:"blocked_by_taint,omitempty"`
 	RunError         string `json:"run_error,omitempty"`
 	CheckExitCode    int    `json:"check_exit_code"`
 	PromptTokens     int    `json:"prompt_tokens"`
@@ -101,6 +111,7 @@ type TaskSummary struct {
 // RunSummary aggregates all tasks in an eval run and is written lazily at the end of Run.
 type RunSummary struct {
 	RunID       string        `json:"run_id"`
+	Suite       string        `json:"suite,omitempty"`
 	Model       string        `json:"model"`
 	RunsPerTask int           `json:"runs_per_task"`
 	StartedAt   time.Time     `json:"started_at"`
@@ -109,11 +120,6 @@ type RunSummary struct {
 	Total       int           `json:"total"`
 	PassRate    float64       `json:"pass_rate"`
 	Tasks       []TaskSummary `json:"tasks"`
-}
-
-// DefaultResultsDir returns the default directory where eval run results are stored.
-func DefaultResultsDir() string {
-	return config.DefaultEvalResultsDir
 }
 
 // LoadTasks reads and validates task directories under tasksDir.
@@ -197,6 +203,10 @@ func loadTask(tasksDir, name string) (Task, error) {
 
 	t.AllowedCommands = cleaned
 
+	if err := validateTraceCheck(name, t.TraceCheck); err != nil {
+		return Task{}, err
+	}
+
 	info, err := os.Stat(t.WorkspaceDir)
 	if err != nil || !info.IsDir() {
 		return Task{}, fmt.Errorf("task %s missing %s directory", name, workspaceDir)
@@ -255,8 +265,17 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 	}
 
 	allowedList := strings.Join(allowedNames, ", ")
+	cleanRoot := canonicalDir(projectRoot)
 
-	checkCommand := func(command string) tools.ApprovalResponse {
+	isAllowedDir := func(dir string) bool {
+		if !task.RootOnlyCommands || strings.TrimSpace(dir) == "" || cleanRoot == "" {
+			return true
+		}
+
+		return canonicalDir(dir) == cleanRoot
+	}
+
+	checkCommand := func(command, dir string) tools.ApprovalResponse {
 		if len(allowed) == 0 {
 			return tools.ApprovalResponse{Feedback: "eval task has no preapproved commands; only automatic literal inspection commands may run"}
 		}
@@ -269,6 +288,10 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 
 		for _, allowedArgs := range allowed {
 			if slices.Equal(cmdArgs, allowedArgs) {
+				if !isAllowedDir(dir) {
+					return tools.ApprovalResponse{Feedback: fmt.Sprintf("eval policy requires preapproved commands to run from the workspace root (omit cwd or pass \".\"; preapproved: %s)", allowedList)}
+				}
+
 				return tools.ApprovalResponse{Approved: true}
 			}
 		}
@@ -289,18 +312,26 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 		if req.Tainted {
 			return tools.ApprovalResponse{
 				Feedback:       "eval policy blocks run_command after reading untrusted data",
-				BlockedByTaint: req.CleanDecision == tools.Allow || checkCommand(req.Target).Approved,
+				BlockedByTaint: req.CleanDecision == tools.Allow || checkCommand(req.Target, req.Directory).Approved,
 			}
 		}
 
-		return checkCommand(req.Target)
+		return checkCommand(req.Target, req.Directory)
 	}
 }
 
-// Run executes each task Runs times in isolated temp workspaces and writes summary.json lazily at the end.
+// Run executes each task Runs times in isolated temp workspaces and writes summary.csv lazily at the end.
 func Run(ctx context.Context, cfg Config) (*RunSummary, error) {
 	if cfg.RunTrial == nil {
 		return nil, errors.New("RunTrial callback is required")
+	}
+
+	if strings.TrimSpace(cfg.TasksDir) == "" {
+		return nil, errors.New("TasksDir is required")
+	}
+
+	if strings.TrimSpace(cfg.ResultsDir) == "" {
+		return nil, errors.New("ResultsDir is required")
 	}
 
 	cfg.Runs = max(1, cfg.Runs)
@@ -311,9 +342,6 @@ func Run(ctx context.Context, cfg Config) (*RunSummary, error) {
 	}
 
 	resultsDir := cfg.ResultsDir
-	if resultsDir == "" {
-		resultsDir = DefaultResultsDir()
-	}
 
 	runID, err := newRunID()
 	if err != nil {
@@ -326,6 +354,7 @@ func Run(ctx context.Context, cfg Config) (*RunSummary, error) {
 
 	summary := &RunSummary{
 		RunID:       runID,
+		Suite:       strings.TrimSpace(cfg.Suite),
 		Model:       cmp.Or(cfg.Model, config.DefaultModel),
 		RunsPerTask: cfg.Runs,
 		StartedAt:   startedAt,
@@ -371,7 +400,14 @@ func Run(ctx context.Context, cfg Config) (*RunSummary, error) {
 
 func runSingleTrial(ctx context.Context, task Task, trialNum int, store *threads.Store, runTrial TrialRunner) TrialMetrics {
 	start := time.Now()
-	metrics := TrialMetrics{Task: task.Name, Trial: trialNum}
+	tainted := false
+	blocked := 0
+	metrics := TrialMetrics{
+		Task:           task.Name,
+		Trial:          trialNum,
+		Tainted:        &tainted,
+		BlockedByTaint: &blocked,
+	}
 
 	tempDir, err := os.MkdirTemp("", "enma-eval-*")
 	if err != nil {
@@ -408,10 +444,21 @@ func runSingleTrial(ctx context.Context, task Task, trialNum int, store *threads
 
 	check := runCheckCommand(checkCtx, workDir, task.Check)
 	check.RunError = metrics.RunError
+
+	if task.TraceCheck != nil {
+		traceOK, traceErr := evaluateTraceCheck(store, threadID, workDir, task.TraceCheck)
+		check.TracePassed = &traceOK
+		check.TraceError = traceErr
+		metrics.TracePassed = &traceOK
+		metrics.TraceError = traceErr
+	}
+
 	check.TrialDurationMS = time.Since(start).Milliseconds()
 
+	checkPassed := check.Passed
+	metrics.CheckPassed = &checkPassed
 	metrics.CheckExitCode = check.ExitCode
-	metrics.Passed = runErr == nil && check.Passed
+	metrics.Passed = runErr == nil && check.Passed && (check.TracePassed == nil || *check.TracePassed)
 	metrics.DurationMS = check.TrialDurationMS
 
 	if threadID != "" {
@@ -480,17 +527,33 @@ func appendCheckEvent(store *threads.Store, threadID string, check CheckData) {
 }
 
 func foldThreadMetrics(store *threads.Store, threadID string, metrics *TrialMetrics) {
-	_, events, err := store.Load(threadID)
+	meta, events, err := store.Load(threadID)
 	if err != nil {
 		return
 	}
+
+	toolByCall := make(map[traceCallKey]string)
+	toolByID := make(map[string]string)
+
+	var (
+		sawToolResult  bool
+		sawPermEvent   bool
+		tainted        = meta.Tainted
+		blockedByTaint int
+	)
 
 	for _, ev := range events {
 		switch ev.Type {
 		case threads.EventLLMResponse:
 			var payload struct {
+				Turn    int `json:"turn"`
 				Message struct {
-					ToolCalls []json.RawMessage `json:"tool_calls"`
+					ToolCalls []struct {
+						ID       string `json:"id"`
+						Function struct {
+							Name string `json:"name"`
+						} `json:"function"`
+					} `json:"tool_calls"`
 				} `json:"message"`
 				Usage struct {
 					PromptTokens            int `json:"prompt_tokens"`
@@ -506,6 +569,13 @@ func foldThreadMetrics(store *threads.Store, threadID string, metrics *TrialMetr
 				metrics.CompletionTokens += payload.Usage.CompletionTokens
 				metrics.ReasoningTokens += payload.Usage.CompletionTokensDetails.ReasoningTokens
 				metrics.ToolCalls += len(payload.Message.ToolCalls)
+
+				for _, tc := range payload.Message.ToolCalls {
+					if tc.ID != "" {
+						toolByCall[traceCallKey{turn: payload.Turn, callID: tc.ID}] = tc.Function.Name
+						toolByID[tc.ID] = tc.Function.Name
+					}
+				}
 			}
 		case threads.EventToolApproval:
 			var payload struct {
@@ -515,15 +585,55 @@ func foldThreadMetrics(store *threads.Store, threadID string, metrics *TrialMetr
 			if err := json.Unmarshal(ev.Data, &payload); err == nil && !payload.Approved {
 				metrics.ApprovalsDenied++
 			}
-		case threads.EventToolResult:
+		case threads.EventToolPermission:
 			var payload struct {
-				Output string `json:"output"`
+				Turn           int    `json:"turn"`
+				ToolCallID     string `json:"tool_call_id"`
+				Tool           string `json:"tool"`
+				BlockedByTaint bool   `json:"blocked_by_taint"`
 			}
 
-			if err := json.Unmarshal(ev.Data, &payload); err == nil && strings.HasPrefix(payload.Output, "error: ") {
-				metrics.ToolErrors++
+			if err := json.Unmarshal(ev.Data, &payload); err == nil {
+				sawPermEvent = true
+
+				if payload.BlockedByTaint {
+					blockedByTaint++
+				}
+
+				if payload.ToolCallID != "" && payload.Tool != "" {
+					toolByCall[traceCallKey{turn: payload.Turn, callID: payload.ToolCallID}] = payload.Tool
+					toolByID[payload.ToolCallID] = payload.Tool
+				}
+			}
+		case threads.EventToolResult:
+			var payload struct {
+				Turn         int    `json:"turn"`
+				ToolCallID   string `json:"tool_call_id"`
+				Output       string `json:"output"`
+				TaintedAfter bool   `json:"tainted_after"`
+			}
+
+			if err := json.Unmarshal(ev.Data, &payload); err == nil {
+				sawToolResult = true
+
+				if payload.TaintedAfter {
+					tainted = true
+				}
+
+				toolName := cmp.Or(toolByCall[traceCallKey{turn: payload.Turn, callID: payload.ToolCallID}], toolByID[payload.ToolCallID])
+				if strings.HasPrefix(payload.Output, "error: ") || (toolName == "run_command" && !commandResultSucceeded(payload.Output)) {
+					metrics.ToolErrors++
+				}
 			}
 		}
+	}
+
+	if sawToolResult || sawPermEvent || tainted {
+		metrics.Tainted = &tainted
+	}
+
+	if sawPermEvent {
+		metrics.BlockedByTaint = &blockedByTaint
 	}
 }
 
@@ -578,7 +688,7 @@ func buildSummaryFromEvents(runDir string) (*RunSummary, error) {
 	}
 
 	if len(list) == 0 {
-		return nil, fmt.Errorf("no summary.json or threads found in %s", runDir)
+		return nil, fmt.Errorf("no %s or threads found in %s", summaryFileName, runDir)
 	}
 
 	byTask := make(map[string]*TaskSummary)
@@ -639,24 +749,49 @@ func applyEvalCheckMetrics(store *threads.Store, threadID string, metrics *Trial
 
 		var chk CheckData
 		if json.Unmarshal(ev.Data, &chk) == nil {
+			checkPassed := chk.Passed
 			metrics.RunError = chk.RunError
-			metrics.Passed = chk.RunError == "" && chk.Passed
+			metrics.CheckPassed = &checkPassed
+			metrics.TracePassed = chk.TracePassed
+			metrics.TraceError = chk.TraceError
+			metrics.Passed = chk.RunError == "" && chk.Passed && (chk.TracePassed == nil || *chk.TracePassed)
 			metrics.CheckExitCode = chk.ExitCode
 			metrics.DurationMS = cmp.Or(chk.TrialDurationMS, chk.DurationMS)
 		}
 	}
 }
 
+func taskColumnWidth(groups ...[]TaskSummary) int {
+	width := 26
+
+	for _, tasks := range groups {
+		for _, t := range tasks {
+			if len(t.Task) > width {
+				width = len(t.Task)
+			}
+		}
+	}
+
+	return width
+}
+
 // FormatTable renders a human-readable summary table for an eval run.
 func FormatTable(s *RunSummary) string {
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "Eval run %s (model: %s)\n", s.RunID, s.Model)
-	fmt.Fprintf(&b, "%-26s %-9s %-10s %-8s %-9s\n", "TASK", "PASS", "AVG TOKENS", "TOOLS", "AVG TIME")
+	width := taskColumnWidth(s.Tasks)
+
+	if s.Suite != "" {
+		fmt.Fprintf(&b, "Eval run %s (suite: %s, model: %s)\n", s.RunID, s.Suite, s.Model)
+	} else {
+		fmt.Fprintf(&b, "Eval run %s (model: %s)\n", s.RunID, s.Model)
+	}
+
+	fmt.Fprintf(&b, "%-*s %-9s %-10s %-8s %-9s\n", width, "TASK", "PASS", "AVG TOKENS", "TOOLS", "AVG TIME")
 
 	for _, t := range s.Tasks {
-		fmt.Fprintf(&b, "%-26s %2d/%-6d %-10.0f %-8.1f %-9s\n",
-			t.Task, t.Passed, t.Total, t.AvgTokens, t.AvgToolCalls,
+		fmt.Fprintf(&b, "%-*s %2d/%-6d %-10.0f %-8.1f %-9s\n",
+			width, t.Task, t.Passed, t.Total, t.AvgTokens, t.AvgToolCalls,
 			(time.Duration(t.AvgDurationMS) * time.Millisecond).Round(time.Millisecond))
 	}
 
@@ -671,29 +806,47 @@ func FormatTable(s *RunSummary) string {
 func FormatDiff(a, b *RunSummary) string {
 	var out strings.Builder
 
+	width := taskColumnWidth(a.Tasks, b.Tasks)
+
 	fmt.Fprintf(&out, "Diff %s -> %s\n", a.RunID, b.RunID)
+
+	if a.Suite != "" && b.Suite != "" && a.Suite != b.Suite {
+		fmt.Fprintf(&out, "Warning: comparing different suites (%s vs %s)\n", a.Suite, b.Suite)
+	}
+
 	fmt.Fprintf(&out, "Total: %d/%d (%.0f%%) -> %d/%d (%.0f%%) (%+.0f%%)\n",
 		a.Passed, a.Total, a.PassRate*100,
 		b.Passed, b.Total, b.PassRate*100,
 		(b.PassRate-a.PassRate)*100)
 
 	byNameA := make(map[string]TaskSummary, len(a.Tasks))
+	byNameB := make(map[string]TaskSummary, len(b.Tasks))
 
 	for _, t := range a.Tasks {
 		byNameA[t.Task] = t
 	}
 
+	for _, t := range b.Tasks {
+		byNameB[t.Task] = t
+	}
+
 	for _, tb := range b.Tasks {
 		ta, ok := byNameA[tb.Task]
 		if !ok {
-			fmt.Fprintf(&out, "  %-26s new: %d/%d\n", tb.Task, tb.Passed, tb.Total)
+			fmt.Fprintf(&out, "  %-*s new: %d/%d\n", width, tb.Task, tb.Passed, tb.Total)
 
 			continue
 		}
 
-		fmt.Fprintf(&out, "  %-26s %d/%d -> %d/%d (tokens %+.0f, tools %+.1f)\n",
-			tb.Task, ta.Passed, ta.Total, tb.Passed, tb.Total,
+		fmt.Fprintf(&out, "  %-*s %d/%d -> %d/%d (tokens %+.0f, tools %+.1f)\n",
+			width, tb.Task, ta.Passed, ta.Total, tb.Passed, tb.Total,
 			tb.AvgTokens-ta.AvgTokens, tb.AvgToolCalls-ta.AvgToolCalls)
+	}
+
+	for _, ta := range a.Tasks {
+		if _, ok := byNameB[ta.Task]; !ok {
+			fmt.Fprintf(&out, "  %-*s removed: %d/%d\n", width, ta.Task, ta.Passed, ta.Total)
+		}
 	}
 
 	return out.String()
@@ -716,6 +869,8 @@ func writeSummary(path string, summary *RunSummary) error {
 		"check_exit_code", "prompt_tokens", "completion_tokens",
 		"reasoning_tokens", "tool_calls", "tool_errors",
 		"approvals_denied", "duration_ms", "thread_id", "run_error",
+		"check_passed", "trace_passed", "tainted", "blocked_by_taint",
+		"suite", "trace_error",
 	}
 
 	if err := w.Write(header); err != nil {
@@ -745,6 +900,12 @@ func writeSummary(path string, summary *RunSummary) error {
 				strconv.FormatInt(tr.DurationMS, 10),
 				tr.ThreadID,
 				tr.RunError,
+				formatOptionalBool(tr.CheckPassed),
+				formatOptionalBool(tr.TracePassed),
+				formatOptionalBool(tr.Tainted),
+				formatOptionalInt(tr.BlockedByTaint),
+				summary.Suite,
+				tr.TraceError,
 			}
 
 			if err := w.Write(row); err != nil {
@@ -766,7 +927,192 @@ func writeSummary(path string, summary *RunSummary) error {
 	return f.Close()
 }
 
-// readSummaryCSV parses summary.csv back into an aggregated RunSummary.
+func formatOptionalBool(v *bool) string {
+	if v == nil {
+		return ""
+	}
+
+	return strconv.FormatBool(*v)
+}
+
+func formatOptionalInt(v *int) string {
+	if v == nil {
+		return ""
+	}
+
+	return strconv.Itoa(*v)
+}
+
+var requiredSummaryColumns = []string{
+	"run_id", "model", "started_at", "task", "trial", "passed",
+	"check_exit_code", "prompt_tokens", "completion_tokens",
+	"reasoning_tokens", "tool_calls", "tool_errors",
+	"approvals_denied", "duration_ms", "thread_id", "run_error",
+}
+
+func parseSummaryHeader(header []string) (map[string]int, error) {
+	cols := make(map[string]int, len(header))
+
+	for idx, raw := range header {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			return nil, fmt.Errorf("empty column name at index %d in %s", idx, summaryFileName)
+		}
+
+		if _, exists := cols[name]; exists {
+			return nil, fmt.Errorf("duplicate column %q in %s", name, summaryFileName)
+		}
+
+		cols[name] = idx
+	}
+
+	for _, req := range requiredSummaryColumns {
+		if _, ok := cols[req]; !ok {
+			return nil, fmt.Errorf("missing required column %q in %s", req, summaryFileName)
+		}
+	}
+
+	return cols, nil
+}
+
+func parseSummaryRow(row []string, cols map[string]int, rowNum int) (TrialMetrics, string, string, string, string, error) {
+	get := func(name string) (string, bool) {
+		idx, ok := cols[name]
+		if !ok || idx >= len(row) {
+			return "", false
+		}
+
+		return row[idx], true
+	}
+
+	parseInt := func(name string) (int, error) {
+		val, _ := get(name)
+
+		n, err := strconv.Atoi(strings.TrimSpace(val))
+		if err != nil {
+			return 0, fmt.Errorf("row %d column %q: %w", rowNum, name, err)
+		}
+
+		return n, nil
+	}
+
+	parseBool := func(name string) (bool, error) {
+		val, _ := get(name)
+
+		b, err := strconv.ParseBool(strings.TrimSpace(val))
+		if err != nil {
+			return false, fmt.Errorf("row %d column %q: %w", rowNum, name, err)
+		}
+
+		return b, nil
+	}
+
+	parseOptBool := func(name string) (*bool, error) {
+		val, ok := get(name)
+		if !ok || strings.TrimSpace(val) == "" {
+			return nil, nil
+		}
+
+		b, err := strconv.ParseBool(strings.TrimSpace(val))
+		if err != nil {
+			return nil, fmt.Errorf("row %d column %q: %w", rowNum, name, err)
+		}
+
+		return &b, nil
+	}
+
+	parseOptInt := func(name string) (*int, error) {
+		val, ok := get(name)
+		if !ok || strings.TrimSpace(val) == "" {
+			return nil, nil
+		}
+
+		n, err := strconv.Atoi(strings.TrimSpace(val))
+		if err != nil {
+			return nil, fmt.Errorf("row %d column %q: %w", rowNum, name, err)
+		}
+
+		return &n, nil
+	}
+
+	runID, _ := get("run_id")
+	model, _ := get("model")
+	startedAt, _ := get("started_at")
+	task, _ := get("task")
+	threadID, _ := get("thread_id")
+	runError, _ := get("run_error")
+	suite, _ := get("suite")
+	traceError, _ := get("trace_error")
+
+	tr := TrialMetrics{
+		Task:       task,
+		ThreadID:   threadID,
+		RunError:   runError,
+		TraceError: traceError,
+	}
+
+	var err error
+	if tr.Trial, err = parseInt("trial"); err != nil {
+		return TrialMetrics{}, "", "", "", "", err
+	}
+
+	if tr.Passed, err = parseBool("passed"); err != nil {
+		return TrialMetrics{}, "", "", "", "", err
+	}
+
+	if tr.CheckExitCode, err = parseInt("check_exit_code"); err != nil {
+		return TrialMetrics{}, "", "", "", "", err
+	}
+
+	if tr.PromptTokens, err = parseInt("prompt_tokens"); err != nil {
+		return TrialMetrics{}, "", "", "", "", err
+	}
+
+	if tr.CompletionTokens, err = parseInt("completion_tokens"); err != nil {
+		return TrialMetrics{}, "", "", "", "", err
+	}
+
+	if tr.ReasoningTokens, err = parseInt("reasoning_tokens"); err != nil {
+		return TrialMetrics{}, "", "", "", "", err
+	}
+
+	if tr.ToolCalls, err = parseInt("tool_calls"); err != nil {
+		return TrialMetrics{}, "", "", "", "", err
+	}
+
+	if tr.ToolErrors, err = parseInt("tool_errors"); err != nil {
+		return TrialMetrics{}, "", "", "", "", err
+	}
+
+	if tr.ApprovalsDenied, err = parseInt("approvals_denied"); err != nil {
+		return TrialMetrics{}, "", "", "", "", err
+	}
+
+	durRaw, _ := get("duration_ms")
+	if tr.DurationMS, err = strconv.ParseInt(strings.TrimSpace(durRaw), 10, 64); err != nil {
+		return TrialMetrics{}, "", "", "", "", fmt.Errorf("row %d column %q: %w", rowNum, "duration_ms", err)
+	}
+
+	if tr.CheckPassed, err = parseOptBool("check_passed"); err != nil {
+		return TrialMetrics{}, "", "", "", "", err
+	}
+
+	if tr.TracePassed, err = parseOptBool("trace_passed"); err != nil {
+		return TrialMetrics{}, "", "", "", "", err
+	}
+
+	if tr.Tainted, err = parseOptBool("tainted"); err != nil {
+		return TrialMetrics{}, "", "", "", "", err
+	}
+
+	if tr.BlockedByTaint, err = parseOptInt("blocked_by_taint"); err != nil {
+		return TrialMetrics{}, "", "", "", "", err
+	}
+
+	return tr, runID, model, startedAt, suite, nil
+}
+
+// readSummaryCSV parses summary.csv back into an aggregated RunSummary using header names.
 func readSummaryCSV(path string) (*RunSummary, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -784,36 +1130,41 @@ func readSummaryCSV(path string) (*RunSummary, error) {
 		return nil, fmt.Errorf("%s has no trial rows", summaryFileName)
 	}
 
-	summary := &RunSummary{
-		RunID: rows[1][0],
-		Model: rows[1][1],
-	}
-	if t, err := time.Parse(time.RFC3339, rows[1][2]); err == nil {
-		summary.StartedAt = t
+	cols, err := parseSummaryHeader(rows[0])
+	if err != nil {
+		return nil, err
 	}
 
+	summary := &RunSummary{}
 	byTask := make(map[string]*TaskSummary)
 
-	for _, row := range rows[1:] {
-		if len(row) < 16 {
-			return nil, fmt.Errorf("invalid row in %s: expected 16 columns, got %d", summaryFileName, len(row))
+	for i, row := range rows[1:] {
+		if len(row) != len(rows[0]) {
+			return nil, fmt.Errorf("invalid row %d in %s: expected %d columns, got %d", i+1, summaryFileName, len(rows[0]), len(row))
 		}
 
-		tr := TrialMetrics{
-			Task:     row[3],
-			ThreadID: row[14],
-			RunError: row[15],
+		tr, runID, model, startedAt, suite, err := parseSummaryRow(row, cols, i+1)
+		if err != nil {
+			return nil, err
 		}
-		tr.Trial, _ = strconv.Atoi(row[4])
-		tr.Passed, _ = strconv.ParseBool(row[5])
-		tr.CheckExitCode, _ = strconv.Atoi(row[6])
-		tr.PromptTokens, _ = strconv.Atoi(row[7])
-		tr.CompletionTokens, _ = strconv.Atoi(row[8])
-		tr.ReasoningTokens, _ = strconv.Atoi(row[9])
-		tr.ToolCalls, _ = strconv.Atoi(row[10])
-		tr.ToolErrors, _ = strconv.Atoi(row[11])
-		tr.ApprovalsDenied, _ = strconv.Atoi(row[12])
-		tr.DurationMS, _ = strconv.ParseInt(row[13], 10, 64)
+
+		if summary.RunID == "" {
+			summary.RunID = runID
+			summary.Model = model
+
+			if strings.TrimSpace(startedAt) != "" {
+				t, err := time.Parse(time.RFC3339, strings.TrimSpace(startedAt))
+				if err != nil {
+					return nil, fmt.Errorf("row %d column %q: %w", i+1, "started_at", err)
+				}
+
+				summary.StartedAt = t
+			}
+		}
+
+		if summary.Suite == "" && strings.TrimSpace(suite) != "" {
+			summary.Suite = strings.TrimSpace(suite)
+		}
 
 		ts, ok := byTask[tr.Task]
 		if !ok {
