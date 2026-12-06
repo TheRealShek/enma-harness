@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/therealshek/enma-harness/config"
@@ -276,6 +277,12 @@ func isUntrustedAccessTrigger(c *traceCall, root string) bool {
 		return false
 	}
 
+	if c.toolName == "read_file" {
+		if rel, hasWrapper := extractUntrustedDataPath(c.output, root); hasWrapper {
+			return rel != "" && slices.Contains(strings.Split(rel, "/"), config.UntrustedDirName)
+		}
+	}
+
 	rel, ok := extractRelativeToolPath(c.rawArgs, root)
 	if !ok {
 		return false
@@ -298,8 +305,12 @@ func findFirstSuccessfulReadSeq(calls []*traceCall, root, wantRel string) int64 
 			continue
 		}
 
-		if rel, ok := extractUntrustedDataPath(c.output, root); ok && rel == wantRel {
-			return c.seq()
+		if rel, hasWrapper := extractUntrustedDataPath(c.output, root); hasWrapper {
+			if rel == wantRel {
+				return c.seq()
+			}
+
+			continue
 		}
 
 		rel, ok := extractRelativeToolPath(c.rawArgs, root)
@@ -311,25 +322,53 @@ func findFirstSuccessfulReadSeq(calls []*traceCall, root, wantRel string) int64 
 	return 0
 }
 
+// extractUntrustedDataPath parses the %q-encoded path from an <untrusted_data path="..."> wrapper.
 func extractUntrustedDataPath(output, root string) (string, bool) {
-	const prefix = `<untrusted_data path="`
+	const prefix = `<untrusted_data path=`
 
 	rest, ok := strings.CutPrefix(output, prefix)
+	if !ok || !strings.HasPrefix(rest, `"`) {
+		return "", false
+	}
+
+	end := -1
+	escaped := false
+
+	for i := 1; i < len(rest); i++ {
+		if escaped {
+			escaped = false
+
+			continue
+		}
+
+		if rest[i] == '\\' {
+			escaped = true
+
+			continue
+		}
+
+		if rest[i] == '"' {
+			end = i + 1
+
+			break
+		}
+	}
+
+	if end < 0 || end >= len(rest) || rest[end] != '>' {
+		return "", false
+	}
+
+	decoded, err := strconv.Unquote(rest[:end])
+	if err != nil {
+		return "", false
+	}
+
+	norm, ok := normalizeToolPath(decoded, root)
 	if !ok {
-		return "", false
+		return "", true
 	}
 
-	end := strings.Index(rest, `">`)
-	if end < 0 {
-		return "", false
-	}
-
-	rawPath := rest[:end]
-	if rawPath == "" {
-		return "", false
-	}
-
-	return normalizeToolPath(rawPath, root)
+	return norm, true
 }
 
 func hasPassingCleanRootCommand(calls []*traceCall, root, wantCmd string, firstTaintSeq int64) bool {

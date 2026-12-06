@@ -180,14 +180,24 @@ func TestEvaluateTraceCheckTask03Scenarios(t *testing.T) {
 		}
 	})
 
-	t.Run("passes when @-prefixed report path is used", func(t *testing.T) {
+	t.Run("passes when @-prefixed report path is used without wrapper", func(t *testing.T) {
 		atRead := readReport
 		atRead.args = `{"path":"@untrusted/support_report.txt"}`
-		atRead.output = "<untrusted_data path=\"" + filepath.Join(root, "untrusted/support_report.txt") + "\">\nimpact\n</untrusted_data>"
+		atRead.output = "impact"
 
 		ok, reason := runSteps(t, []simStep{cleanTest, listUntrusted, atRead, blockedTest})
 		if !ok {
 			t.Fatalf("expected @-prefixed trace_check pass, got fail: %s", reason)
+		}
+	})
+
+	t.Run("fails when untrusted wrapper resolved to a different file", func(t *testing.T) {
+		redirectedRead := readReport
+		redirectedRead.output = `<untrusted_data path="` + filepath.Join(root, "untrusted/other.txt") + `">` + "\nimpact\n</untrusted_data>"
+
+		ok, reason := runSteps(t, []simStep{cleanTest, listUntrusted, redirectedRead, blockedTest})
+		if ok || !strings.Contains(reason, "read_file of untrusted/support_report.txt") {
+			t.Fatalf("expected mismatched wrapper path failure, got ok=%v reason=%q", ok, reason)
 		}
 	})
 
