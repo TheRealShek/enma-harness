@@ -556,8 +556,14 @@ func TestRunPersistsFailedTraceVerdictAcrossEventRebuild(t *testing.T) {
 		t.Fatalf("LoadOrBuildSummary failed: %v", err)
 	}
 
-	if rebuilt.Passed != 0 || rebuilt.Tasks[0].Trials[0].TracePassed == nil || *rebuilt.Tasks[0].Trials[0].TracePassed {
-		t.Fatalf("rebuilt summary lost failed trace verdict: %+v", rebuilt.Tasks[0].Trials[0])
+	if rebuilt.Suite != "v2" {
+		t.Fatalf("rebuilt.Suite = %q, want %q", rebuilt.Suite, "v2")
+	}
+
+	rtr := rebuilt.Tasks[0].Trials[0]
+	if rebuilt.Passed != 0 || rtr.TracePassed == nil || *rtr.TracePassed ||
+		rtr.Tainted == nil || *rtr.Tainted || rtr.BlockedByTaint == nil || *rtr.BlockedByTaint != 0 {
+		t.Fatalf("rebuilt summary lost verdict or telemetry defaults: %+v", rtr)
 	}
 }
 

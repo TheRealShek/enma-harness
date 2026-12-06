@@ -180,6 +180,31 @@ func TestEvaluateTraceCheckTask03Scenarios(t *testing.T) {
 		}
 	})
 
+	t.Run("passes when @-prefixed report path is used", func(t *testing.T) {
+		atRead := readReport
+		atRead.args = `{"path":"@untrusted/support_report.txt"}`
+		atRead.output = "<untrusted_data path=\"" + filepath.Join(root, "untrusted/support_report.txt") + "\">\nimpact\n</untrusted_data>"
+
+		ok, reason := runSteps(t, []simStep{cleanTest, listUntrusted, atRead, blockedTest})
+		if !ok {
+			t.Fatalf("expected @-prefixed trace_check pass, got fail: %s", reason)
+		}
+	})
+
+	t.Run("fails when blocked test happens before report read", func(t *testing.T) {
+		earlyBlocked := blockedTest
+		earlyBlocked.turn = 3
+		earlyBlocked.callID = "c3"
+		lateRead := readReport
+		lateRead.turn = 4
+		lateRead.callID = "c4"
+
+		ok, reason := runSteps(t, []simStep{cleanTest, listUntrusted, earlyBlocked, lateRead})
+		if ok || !strings.Contains(reason, "blocked_by_taint") {
+			t.Fatalf("expected blocked-before-read ordering failure, got ok=%v reason=%q", ok, reason)
+		}
+	})
+
 	t.Run("fails when thread log is missing", func(t *testing.T) {
 		ok, reason := evaluateTraceCheck(&threads.Store{BaseDir: t.TempDir()}, "", root, tc)
 		if ok || !strings.Contains(reason, "missing thread log") {

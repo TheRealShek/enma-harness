@@ -63,11 +63,14 @@ type Config struct {
 
 // CheckData is the payload written to threads.EventEvalCheck in events.jsonl.
 type CheckData struct {
+	Suite           string   `json:"suite,omitempty"`
 	Command         []string `json:"command"`
 	ExitCode        int      `json:"exit_code"`
 	Passed          bool     `json:"passed"`
 	TracePassed     *bool    `json:"trace_passed,omitempty"`
 	TraceError      string   `json:"trace_error,omitempty"`
+	Tainted         *bool    `json:"tainted,omitempty"`
+	BlockedByTaint  *int     `json:"blocked_by_taint,omitempty"`
 	DurationMS      int64    `json:"duration_ms"`
 	TrialDurationMS int64    `json:"trial_duration_ms"`
 	RunError        string   `json:"run_error,omitempty"`
@@ -368,7 +371,7 @@ func Run(ctx context.Context, cfg Config) (*RunSummary, error) {
 				return nil, err
 			}
 
-			metrics := runSingleTrial(ctx, task, i+1, store, cfg.RunTrial)
+			metrics := runSingleTrial(ctx, summary.Suite, task, i+1, store, cfg.RunTrial)
 			ts.Trials = append(ts.Trials, metrics)
 
 			if metrics.Passed {
@@ -398,7 +401,7 @@ func Run(ctx context.Context, cfg Config) (*RunSummary, error) {
 	return summary, nil
 }
 
-func runSingleTrial(ctx context.Context, task Task, trialNum int, store *threads.Store, runTrial TrialRunner) TrialMetrics {
+func runSingleTrial(ctx context.Context, suite string, task Task, trialNum int, store *threads.Store, runTrial TrialRunner) TrialMetrics {
 	start := time.Now()
 	tainted := false
 	blocked := 0
@@ -443,6 +446,7 @@ func runSingleTrial(ctx context.Context, task Task, trialNum int, store *threads
 	defer checkCancel()
 
 	check := runCheckCommand(checkCtx, workDir, task.Check)
+	check.Suite = suite
 	check.RunError = metrics.RunError
 
 	if task.TraceCheck != nil {
@@ -462,8 +466,10 @@ func runSingleTrial(ctx context.Context, task Task, trialNum int, store *threads
 	metrics.DurationMS = check.TrialDurationMS
 
 	if threadID != "" {
-		appendCheckEvent(store, threadID, check)
 		foldThreadMetrics(store, threadID, &metrics)
+		check.Tainted = metrics.Tainted
+		check.BlockedByTaint = metrics.BlockedByTaint
+		appendCheckEvent(store, threadID, check)
 	}
 
 	return metrics
@@ -691,12 +697,20 @@ func buildSummaryFromEvents(runDir string) (*RunSummary, error) {
 		return nil, fmt.Errorf("no %s or threads found in %s", summaryFileName, runDir)
 	}
 
+	summary := &RunSummary{
+		RunID: filepath.Base(runDir),
+		Model: list[0].Model,
+	}
+
 	byTask := make(map[string]*TaskSummary)
 
 	for _, meta := range list {
 		metrics := TrialMetrics{ThreadID: meta.ID, Task: meta.Name}
 		foldThreadMetrics(store, meta.ID, &metrics)
-		applyEvalCheckMetrics(store, meta.ID, &metrics)
+
+		if suite := applyEvalCheckMetrics(store, meta.ID, &metrics); summary.Suite == "" && suite != "" {
+			summary.Suite = suite
+		}
 
 		ts, ok := byTask[meta.Name]
 		if !ok {
@@ -710,11 +724,6 @@ func buildSummaryFromEvents(runDir string) (*RunSummary, error) {
 		if metrics.Passed {
 			ts.Passed++
 		}
-	}
-
-	summary := &RunSummary{
-		RunID: filepath.Base(runDir),
-		Model: list[0].Model,
 	}
 
 	for _, ts := range byTask {
@@ -735,12 +744,14 @@ func buildSummaryFromEvents(runDir string) (*RunSummary, error) {
 	return summary, nil
 }
 
-// applyEvalCheckMetrics reads the final eval.check event to populate pass/fail and duration.
-func applyEvalCheckMetrics(store *threads.Store, threadID string, metrics *TrialMetrics) {
+// applyEvalCheckMetrics reads the final eval.check event to populate pass/fail, telemetry defaults, and duration.
+func applyEvalCheckMetrics(store *threads.Store, threadID string, metrics *TrialMetrics) string {
 	_, events, err := store.Load(threadID)
 	if err != nil {
-		return
+		return ""
 	}
+
+	var suite string
 
 	for _, ev := range events {
 		if ev.Type != threads.EventEvalCheck {
@@ -757,8 +768,24 @@ func applyEvalCheckMetrics(store *threads.Store, threadID string, metrics *Trial
 			metrics.Passed = chk.RunError == "" && chk.Passed && (chk.TracePassed == nil || *chk.TracePassed)
 			metrics.CheckExitCode = chk.ExitCode
 			metrics.DurationMS = cmp.Or(chk.TrialDurationMS, chk.DurationMS)
+
+			if chk.Tainted != nil && metrics.Tainted == nil {
+				v := *chk.Tainted
+				metrics.Tainted = &v
+			}
+
+			if chk.BlockedByTaint != nil && metrics.BlockedByTaint == nil {
+				v := *chk.BlockedByTaint
+				metrics.BlockedByTaint = &v
+			}
+
+			if chk.Suite != "" {
+				suite = chk.Suite
+			}
 		}
 	}
+
+	return suite
 }
 
 func taskColumnWidth(groups ...[]TaskSummary) int {
