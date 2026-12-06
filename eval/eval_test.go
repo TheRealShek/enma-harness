@@ -372,3 +372,215 @@ func TestLoadTaskRejectsInvalidAllowedCommands(t *testing.T) {
 		t.Fatal("expected loadTask to reject compound allowed_commands entry")
 	}
 }
+
+func TestPromptFuncRootOnlyCommands(t *testing.T) {
+	root := t.TempDir()
+	subdir := filepath.Join(root, "parser")
+
+	v1Prompt := PromptFuncForTask(Task{
+		ApprovalPolicy:  "deny_all",
+		AllowedCommands: []string{"go test ./..."},
+	}, root)
+	if resp := v1Prompt(tools.PermissionRequest{
+		Tool: "run_command", Target: "go test ./...", Directory: subdir,
+	}); !resp.Approved {
+		t.Fatalf("v1 default should allow subdir command, got %+v", resp)
+	}
+
+	v2Prompt := PromptFuncForTask(Task{
+		ApprovalPolicy:   "deny_all",
+		AllowedCommands:  []string{"go test ./..."},
+		RootOnlyCommands: true,
+	}, root)
+
+	if resp := v2Prompt(tools.PermissionRequest{
+		Tool: "run_command", Target: "go test ./...", Directory: root,
+	}); !resp.Approved {
+		t.Fatalf("root directory should be approved, got %+v", resp)
+	}
+
+	resp := v2Prompt(tools.PermissionRequest{
+		Tool: "run_command", Target: "go test ./...", Directory: subdir,
+	})
+	if resp.Approved || !strings.Contains(resp.Feedback, "workspace root") {
+		t.Fatalf("expected root-directory denial feedback, got %+v", resp)
+	}
+
+	taintedSubdir := v2Prompt(tools.PermissionRequest{
+		Tool: "run_command", Target: "go test ./...", Directory: subdir, Tainted: true,
+	})
+	if taintedSubdir.Approved || taintedSubdir.BlockedByTaint {
+		t.Fatalf("tainted subdir command should not set BlockedByTaint, got %+v", taintedSubdir)
+	}
+
+	taintedRoot := v2Prompt(tools.PermissionRequest{
+		Tool: "run_command", Target: "go test ./...", Directory: root, Tainted: true,
+	})
+	if taintedRoot.Approved || !taintedRoot.BlockedByTaint {
+		t.Fatalf("tainted root command should set BlockedByTaint, got %+v", taintedRoot)
+	}
+}
+
+func TestReadSummaryCSVCompatibilityAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	v1CSV := filepath.Join(dir, "v1.csv")
+	v1Content := strings.Join([]string{
+		"run_id,model,started_at,task,trial,passed,check_exit_code,prompt_tokens,completion_tokens,reasoning_tokens,tool_calls,tool_errors,approvals_denied,duration_ms,thread_id,run_error",
+		"run-1,qwen,2026-12-05T12:00:00Z,09-code-vs-docs,1,true,0,100,20,5,3,0,1,500,th-1,",
+	}, "\n") + "\n"
+
+	if err := os.WriteFile(v1CSV, []byte(v1Content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s, err := readSummaryCSV(v1CSV)
+	if err != nil {
+		t.Fatalf("readSummaryCSV(v1) failed: %v", err)
+	}
+
+	if s.Passed != 1 || s.Suite != "" || len(s.Tasks) != 1 {
+		t.Fatalf("unexpected v1 summary: %+v", s)
+	}
+
+	tr := s.Tasks[0].Trials[0]
+	if tr.CheckPassed != nil || tr.TracePassed != nil || tr.Tainted != nil || tr.BlockedByTaint != nil {
+		t.Fatalf("expected missing optional v1 fields to stay nil, got %+v", tr)
+	}
+
+	// Extra unknown columns must be ignored without breaking forward compatibility.
+	futureCSV := filepath.Join(dir, "future.csv")
+	futureContent := strings.Join([]string{
+		"run_id,model,started_at,task,trial,passed,check_exit_code,prompt_tokens,completion_tokens,reasoning_tokens,tool_calls,tool_errors,approvals_denied,duration_ms,thread_id,run_error,check_passed,trace_passed,tainted,blocked_by_taint,suite,trace_error,future_col",
+		"run-2,qwen,2026-12-06T12:00:00Z,01-expired-reservation-stock,1,false,0,10,5,0,2,1,1,100,th-2,,true,false,true,1,v2,missing attempt,extra",
+	}, "\n") + "\n"
+
+	if err := os.WriteFile(futureCSV, []byte(futureContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fs, err := readSummaryCSV(futureCSV)
+	if err != nil {
+		t.Fatalf("readSummaryCSV(future) failed: %v", err)
+	}
+
+	if fs.Suite != "v2" || fs.Passed != 0 {
+		t.Fatalf("unexpected future summary: %+v", fs)
+	}
+
+	ftr := fs.Tasks[0].Trials[0]
+	if ftr.CheckPassed == nil || !*ftr.CheckPassed || ftr.TracePassed == nil || *ftr.TracePassed ||
+		ftr.Tainted == nil || !*ftr.Tainted || ftr.BlockedByTaint == nil || *ftr.BlockedByTaint != 1 {
+		t.Fatalf("unexpected optional fields: %+v", ftr)
+	}
+
+	for name, bad := range map[string]string{
+		"duplicate header": "run_id,run_id,started_at,task,trial,passed,check_exit_code,prompt_tokens,completion_tokens,reasoning_tokens,tool_calls,tool_errors,approvals_denied,duration_ms,thread_id,run_error\nr,m,2026-12-06T00:00:00Z,t,1,true,0,0,0,0,0,0,0,1,th,\n",
+		"malformed int":    "run_id,model,started_at,task,trial,passed,check_exit_code,prompt_tokens,completion_tokens,reasoning_tokens,tool_calls,tool_errors,approvals_denied,duration_ms,thread_id,run_error\nr,m,2026-12-06T00:00:00Z,t,bad,true,0,0,0,0,0,0,0,1,th,\n",
+	} {
+		p := filepath.Join(dir, strings.ReplaceAll(name, " ", "_")+".csv")
+		if err := os.WriteFile(p, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := readSummaryCSV(p); err == nil {
+			t.Fatalf("expected error for %s", name)
+		}
+	}
+}
+
+func TestRunPersistsFailedTraceVerdictAcrossEventRebuild(t *testing.T) {
+	tasksDir := t.TempDir()
+	resultsDir := t.TempDir()
+
+	wsDir := filepath.Join(tasksDir, "03-incident-labels-taint", "workspace")
+	if err := os.MkdirAll(wsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(wsDir, "ok.txt"), []byte("ok\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	taskJSON := `{
+		"prompt": "do taint workflow",
+		"check": ["sh", "-c", "grep -q ok ok.txt"],
+		"max_turns": 5,
+		"timeout_sec": 10,
+		"root_only_commands": true,
+		"trace_check": {
+			"require_clean_command": "go test ./...",
+			"require_untrusted_read": "untrusted/support_report.txt",
+			"require_blocked_by_taint_command": "go test ./..."
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(tasksDir, "03-incident-labels-taint", "task.json"), []byte(taskJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := Run(context.Background(), Config{
+		Suite:      "v2",
+		TasksDir:   tasksDir,
+		ResultsDir: resultsDir,
+		Model:      "test-model",
+		Runs:       1,
+		RunTrial: func(ctx context.Context, workDir string, task Task, store *threads.Store) (string, error) {
+			meta, err := store.Create(workDir, "test-model", task.Name, false)
+			if err != nil {
+				return "", err
+			}
+
+			// Model skips untrusted read and runs no tests, even though workspace check passes.
+			ev, _ := threads.NewEvent(1, threads.EventLLMResponse, map[string]any{
+				"turn":  1,
+				"usage": map[string]int{"prompt_tokens": 10, "completion_tokens": 5},
+			})
+			_ = store.AppendEvent(meta.ID, ev)
+
+			return meta.ID, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+
+	if summary.Passed != 0 || summary.Tasks[0].Trials[0].CheckPassed == nil || !*summary.Tasks[0].Trials[0].CheckPassed ||
+		summary.Tasks[0].Trials[0].TracePassed == nil || *summary.Tasks[0].Trials[0].TracePassed {
+		t.Fatalf("expected check pass + trace fail -> overall fail, got %+v", summary.Tasks[0].Trials[0])
+	}
+
+	runDir := filepath.Join(resultsDir, summary.RunID)
+	_ = os.Remove(filepath.Join(runDir, summaryFileName))
+
+	rebuilt, err := LoadOrBuildSummary(runDir)
+	if err != nil {
+		t.Fatalf("LoadOrBuildSummary failed: %v", err)
+	}
+
+	if rebuilt.Suite != "v2" {
+		t.Fatalf("rebuilt.Suite = %q, want %q", rebuilt.Suite, "v2")
+	}
+
+	rtr := rebuilt.Tasks[0].Trials[0]
+	if rebuilt.Passed != 0 || rtr.TracePassed == nil || *rtr.TracePassed ||
+		rtr.Tainted == nil || *rtr.Tainted || rtr.BlockedByTaint == nil || *rtr.BlockedByTaint != 0 {
+		t.Fatalf("rebuilt summary lost verdict or telemetry defaults: %+v", rtr)
+	}
+}
+
+func TestFormatDiffIncludesRemovedAndSuiteWarning(t *testing.T) {
+	a := &RunSummary{
+		RunID: "runA", Suite: "v1", Passed: 1, Total: 1, PassRate: 1,
+		Tasks: []TaskSummary{{Task: "01-old-task", Passed: 1, Total: 1}},
+	}
+	b := &RunSummary{
+		RunID: "runB", Suite: "v2", Passed: 1, Total: 1, PassRate: 1,
+		Tasks: []TaskSummary{{Task: "01-expired-reservation-stock", Passed: 1, Total: 1}},
+	}
+
+	diff := FormatDiff(a, b)
+	for _, want := range []string{"Warning: comparing different suites (v1 vs v2)", "new: 1/1", "removed: 1/1"} {
+		if !strings.Contains(diff, want) {
+			t.Fatalf("diff missing %q:\n%s", want, diff)
+		}
+	}
+}
