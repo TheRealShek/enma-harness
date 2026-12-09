@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/therealshek/enma-harness/llm"
@@ -134,5 +136,78 @@ func TestRunnerLogsLLMErrorAndRespectsMaxTurns(t *testing.T) {
 
 	if err := r.RunPrompt(context.Background(), "loop", TurnHooks{}); err == nil {
 		t.Fatal("expected maxTurns error")
+	}
+}
+
+func TestSavedToolResultsAndRetrievalAfterResume(t *testing.T) {
+	root := t.TempDir()
+	store := &threads.Store{BaseDir: t.TempDir()}
+
+	body := strings.Repeat("original line\n", 100)
+	if err := os.WriteFile(filepath.Join(root, "source"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := NewRunner(store, root, nil)
+
+	var savedPath string
+
+	runner.chatFn = func(_ context.Context, messages []llm.Message, _ func(string, bool)) (llm.Message, llm.Usage, error) {
+		if len(messages) == 2 {
+			return llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{
+				{ID: "repeat", Function: llm.Function{Name: "read_file", Arguments: `{"path":"source"}`}},
+				{ID: "list", Function: llm.Function{Name: "list_files", Arguments: `{"path":"."}`}},
+			}}, llm.Usage{}, nil
+		}
+
+		read, list := messages[len(messages)-2], messages[len(messages)-1]
+		if read.ResultPath == "" || list.ResultPath == "" || read.ResultPath == list.ResultPath ||
+			!strings.Contains(read.Content, read.ResultPath) || !strings.Contains(list.Content, list.ResultPath) ||
+			strings.Contains(read.Content, body) {
+			t.Fatalf("unexpected requests: %q and %q", read.Content, list.Content)
+		}
+
+		savedPath = read.ResultPath
+
+		return llm.Message{Role: "assistant", Content: "done"}, llm.Usage{}, nil
+	}
+	if err := runner.RunPrompt(context.Background(), "Inspect source", TurnHooks{}); err != nil {
+		t.Fatal(err)
+	}
+
+	resultDir := filepath.Join(store.BaseDir, runner.ActiveThread.ID, filepath.Dir(savedPath))
+
+	files, err := os.ReadDir(resultDir)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("expected one saved file per tool call, got %v (%v)", files, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(root, "source"), []byte("changed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	resumed := NewRunner(store, root, nil)
+	if _, err := resumed.LoadThread(runner.ActiveThread.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	args := fmt.Sprintf(`{"path":%q,"limit":128}`, savedPath)
+
+	page := resumed.readToolResult(args)
+	if !strings.Contains(page, "original line") || !strings.Contains(page, "next_offset: 128") ||
+		strings.Contains(page, "changed") {
+		t.Fatalf("unexpected saved page: %q", page)
+	}
+
+	if got := resumed.readToolResult(`{"path":"../events.jsonl"}`); !strings.HasPrefix(got, "error:") {
+		t.Fatalf("unexpected non-result access: %q", got)
+	}
+
+	if err := os.WriteFile(filepath.Join(resultDir, filepath.Base(savedPath)), []byte("unrecorded content"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := resumed.readToolResult(args); !strings.HasPrefix(got, "error:") {
+		t.Fatalf("read an altered result: %q", got)
 	}
 }

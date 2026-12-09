@@ -4,7 +4,7 @@ Enma exposes five tools to the model. Each diagram follows a request from the mo
 
 ## How to read the diagrams
 
-The harness executes tool calls sequentially through `tools.ExecuteWithContext`. It records results and available permission events, persists session taint, and adds each result to the conversation. After processing the response's tool calls, it asks the model for its next response. The model can request another tool or finish its answer.
+The harness executes tool calls sequentially. Project tools run through `tools.ExecuteWithContext`. It records results and available permission events, persists session taint, and adds each result to the conversation. Saved threads write one file per result under `tool-results/`. The model sees the thread-relative path, status, and a bounded preview. After processing the response's tool calls, it asks the model for its next response. The model can request another tool or finish its answer.
 
 For file tools, relative paths resolve against the project root. Permission checks inspect the real target, including symlinks and the nearest existing parent of a new path. Secret access, sensitive writes, and access outside the project can require approval. Reads under the configured system and Go dependency allowlist are exempt from outside-project approval. All file writes require approval when the session is tainted.
 
@@ -49,7 +49,7 @@ flowchart TD
     A -->|Yes| V
     A -->|Reject or feedback| D["Return rejection, including any feedback"]
     V --> L["Read name-sorted entries; validate offset"]
-    L --> S["Select requested page, capped at 100 entries; suffix directories with / "]
+    L --> S["Select requested page, capped at 100 entries or 8 KiB of names; suffix directories with / "]
     S --> T["Update taint for untrusted or non-allowlisted outside access"]
     T --> R["Return List header, names, and any continuation notice"]
     D --> N["Harness records result; model chooses next action"]
@@ -145,6 +145,12 @@ The AST provides structure; policy determines permission. Recognized literal ins
 
 Eligible Go and Git command types can receive session grants with the same flags and working directory while package or path targets vary. Every new request is analyzed before a grant is considered. Grants expire on exit, `/new`, or `/resume`; they are not restored from logs. A rejected request never executes, and a corrected request passes through the whole flow again.
 
-The sandbox mounts the writable project at `/workspace` and configured runtime paths read-only. It uses private home and temporary directories, a clean environment, and no network. Existing secret paths and project paths named `untrusted` are masked. Existing sensitive metadata is read-only. A working directory within a masked untrusted path is rejected. Use `read_file` or `list_files` to inspect marked paths. Defaults are a 30-second execution timeout, a 16 KiB command limit, and 32 KiB of retained combined stdout/stderr. Results include `output`, `exit_code`, and optional `truncated`, `error`, and `sandbox_notice` fields. The notice tells the model when untrusted project paths were masked. Early validation and permission failures return error text.
+The sandbox mounts the writable project at `/workspace` and configured runtime paths read-only. It uses private home and temporary directories, a clean environment, and no network. Existing secret paths and project paths named `untrusted` are masked. Existing sensitive metadata is read-only. A working directory within a masked untrusted path is rejected. Use `read_file` or `list_files` to inspect marked paths. Defaults are a 30-second execution timeout, a 16 KiB command limit, and the last 32 KiB of retained combined stdout/stderr. Results include `output`, `exit_code`, and optional `truncated`, `error`, and `sandbox_notice` fields. The notice tells the model when untrusted project paths were masked. Early validation and permission failures return error text.
 
 This initial profile has no rollback or CPU, memory, disk, or process-count quotas. Opaque approved programs can still modify the writable project and create new sensitive paths. See `docs/architecture.md` for the sandbox's remaining limits.
+
+## `read_tool_result`
+
+Read a page of captured output from the active thread. Pass the exact thread-relative `path` shown in the tool response, such as `tool-results/000057.log`. The optional `offset` is a zero-based UTF-8 byte position. The optional `limit` defaults to 4 KiB and cannot exceed it. Use the returned `next_offset` to continue. For commands, these offsets refer to the captured command text. The tool also reports exit status and whether capture dropped earlier text.
+
+The runner accepts only result paths already recorded in the active thread. It verifies the file against the recorded result before returning output. Retrieval preserves untrusted-data labels, does not rerun the original tool, and works after resuming the thread.

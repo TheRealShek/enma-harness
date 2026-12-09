@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/therealshek/enma-harness/config"
@@ -51,6 +52,7 @@ type toolResultData struct {
 	Turn         int    `json:"turn"`
 	ToolCallID   string `json:"tool_call_id"`
 	Output       string `json:"output"`
+	ResultPath   string `json:"result_path,omitempty"`
 	DurationMS   int64  `json:"duration_ms"`
 	TaintedAfter bool   `json:"tainted_after"`
 	TaintTrigger string `json:"taint_trigger,omitempty"`
@@ -135,8 +137,13 @@ func (r *Runner) RunPrompt(ctx context.Context, prompt string, hooks TurnHooks) 
 			}
 		}
 
+		request, err := prepareRequest(r.conversation)
+		if err != nil {
+			return err
+		}
+
 		start := time.Now()
-		reply, usage, err := chatFn(ctx, r.conversation, hooks.OnToken)
+		reply, usage, err := chatFn(ctx, request, hooks.OnToken)
 		durationMS := time.Since(start).Milliseconds()
 
 		if err != nil {
@@ -163,7 +170,7 @@ func (r *Runner) RunPrompt(ctx context.Context, prompt string, hooks TurnHooks) 
 		})
 
 		if hooks.OnReply != nil {
-			hooks.OnReply(reply, usage, r.conversation)
+			hooks.OnReply(reply, usage, request)
 		}
 
 		if len(reply.ToolCalls) == 0 {
@@ -175,7 +182,7 @@ func (r *Runner) RunPrompt(ctx context.Context, prompt string, hooks TurnHooks) 
 				hooks.OnToolStart(tc.Function.Name, tc.Function.Arguments)
 			}
 
-			toolOutput := r.executeToolCall(ctx, turn, tc)
+			toolOutput, resultPath := r.executeToolCall(ctx, turn, tc)
 
 			r.PersistTaintState()
 
@@ -187,12 +194,13 @@ func (r *Runner) RunPrompt(ctx context.Context, prompt string, hooks TurnHooks) 
 				Role:       "tool",
 				ToolCallID: tc.ID,
 				Content:    toolOutput,
+				ResultPath: resultPath,
 			})
 		}
 	}
 }
 
-func (r *Runner) executeToolCall(ctx context.Context, turn int, tc llm.ToolCall) string {
+func (r *Runner) executeToolCall(ctx context.Context, turn int, tc llm.ToolCall) (string, string) {
 	prevOnApproval := r.toolSession.OnApproval
 	prevOnPermission := r.toolSession.OnPermission
 	r.toolSession.OnPermission = func(event tools.PermissionEvent) {
@@ -229,24 +237,38 @@ func (r *Runner) executeToolCall(ctx context.Context, turn int, tc llm.ToolCall)
 
 	start := time.Now()
 	wasTainted := r.toolSession.Tainted
-	output := tools.ExecuteWithContext(ctx, r.toolSession, tc.Function.Name, tc.Function.Arguments)
+
+	var output string
+	if tc.Function.Name == (&tools.ReadToolResultTool{}).Name() && ctx.Err() == nil {
+		output = r.readToolResult(tc.Function.Arguments)
+	} else {
+		output = tools.ExecuteWithContext(ctx, r.toolSession, tc.Function.Name, tc.Function.Arguments)
+	}
+
 	durationMS := time.Since(start).Milliseconds()
+	output = strings.ToValidUTF8(output, "\uFFFD")
 
 	trigger := ""
 	if !wasTainted && r.toolSession.Tainted {
 		trigger = tc.Function.Name
 	}
 
+	resultPath := ""
+	if r.Store != nil && r.ActiveThread != nil {
+		resultPath = r.saveToolResult(r.ActiveThread.ID, r.eventSeq+1, output)
+	}
+
 	r.recordEvent(threads.EventToolResult, toolResultData{
 		Turn:         turn,
 		ToolCallID:   tc.ID,
 		Output:       output,
+		ResultPath:   resultPath,
 		DurationMS:   durationMS,
 		TaintedAfter: r.toolSession.Tainted,
 		TaintTrigger: trigger,
 	})
 
-	return output
+	return output, resultPath
 }
 
 // Reset clears the active conversation and taint state for a fresh thread.
@@ -270,7 +292,9 @@ func (r *Runner) LoadThread(id string) (*threads.Metadata, error) {
 		return nil, err
 	}
 
-	loaded, tainted, lastSeq := foldEvents(events)
+	loaded, tainted, lastSeq := foldEvents(events, func(sequence int64, output string) string {
+		return r.saveToolResult(meta.ID, sequence, output)
+	})
 
 	r.ActiveThread = meta
 	r.PendingThreadName = ""
@@ -361,7 +385,7 @@ func (r *Runner) warn(msg string) {
 }
 
 // foldEvents reconstructs conversation messages, taint state, and the highest sequence number from an event log.
-func foldEvents(events []threads.Event) ([]llm.Message, bool, int64) {
+func foldEvents(events []threads.Event, saveResult func(int64, string) string) ([]llm.Message, bool, int64) {
 	systemPrompt := config.DefaultSystemPrompt
 	msgs := make([]llm.Message, 0, len(events)+1)
 	tainted := false
@@ -394,10 +418,15 @@ func foldEvents(events []threads.Event) ([]llm.Message, bool, int64) {
 		case threads.EventToolResult:
 			var data toolResultData
 			if err := json.Unmarshal(ev.Data, &data); err == nil {
+				if data.ResultPath == "" && ev.Sequence > 0 {
+					data.ResultPath = saveResult(ev.Sequence, data.Output)
+				}
+
 				msgs = append(msgs, llm.Message{
 					Role:       "tool",
 					ToolCallID: data.ToolCallID,
 					Content:    data.Output,
+					ResultPath: data.ResultPath,
 				})
 				if data.TaintedAfter {
 					tainted = true

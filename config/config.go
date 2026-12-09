@@ -11,20 +11,31 @@ const (
 
 // Context, streaming, and display settings.
 const (
-	MaxContextTokens         = 32768
-	StreamInitialBufferBytes = 64 * 1024
-	StreamMaxBufferBytes     = 1024 * 1024
-	ToolArgPreviewMaxChars   = 60
-	ShowThinkingTraces       = false
-	InMemoryOnly             = false
+	MaxContextTokens          = 32768
+	ContextTrimPercent        = 60
+	ContextProtectedBatches   = 3
+	ContextReplyTokens        = 4096
+	ContextBytesPerToken      = 3
+	ContextMessageOverhead    = 8
+	ToolResultPreviewBytes    = 4 * 1024
+	ToolResultPreviewLines    = 20
+	ToolResultDiagnosticBytes = 512
+	ToolResultDiagnosticLines = 3
+	ToolResultPageBytes       = 4 * 1024
+	StreamInitialBufferBytes  = 64 * 1024
+	StreamMaxBufferBytes      = 1024 * 1024
+	ToolArgPreviewMaxChars    = 60
+	ShowThinkingTraces        = false
+	InMemoryOnly              = false
 )
 
 // Thread storage settings.
 const (
-	HarnessDirName = ".enma"
-	ThreadsDirName = "threads"
-	EvalsDirName   = "evals"
-	ThreadsPerPage = 10
+	HarnessDirName     = ".enma"
+	ThreadsDirName     = "threads"
+	ToolResultsDirName = "tool-results"
+	EvalsDirName       = "evals"
+	ThreadsPerPage     = 10
 )
 
 // Eval runner defaults.
@@ -38,8 +49,9 @@ const (
 // Tool limits and untrusted path marker.
 const (
 	ReadFileMaxLines    = 500
-	ReadFileMaxBytes    = MaxContextTokens * 4 * 8 / 100 // 8% of MaxContextTokens (~4 bytes/token)
+	ReadFileMaxBytes    = 10485
 	ListFilesMaxEntries = 100
+	ListFilesMaxBytes   = 8 * 1024
 	UntrustedDirName    = "untrusted"
 	RunUntrustedNotice  = "untrusted project paths are hidden from commands; use read_file or list_files to inspect them"
 )

@@ -6,6 +6,7 @@ type Message struct {
 	Reasoning  string     `json:"reasoning,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
+	ResultPath string     `json:"-"`
 }
 
 type ToolCall struct {
@@ -23,6 +24,7 @@ type Request struct {
 	Model         string        `json:"model"`
 	Messages      []Message     `json:"messages"`
 	Tools         []any         `json:"tools,omitempty"`
+	MaxTokens     int           `json:"max_tokens"`
 	Stream        bool          `json:"stream"`
 	StreamOptions *StreamOption `json:"stream_options,omitempty"`
 }
