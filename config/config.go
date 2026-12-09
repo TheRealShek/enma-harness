@@ -22,6 +22,7 @@ const (
 	ToolResultDiagnosticBytes = 512
 	ToolResultDiagnosticLines = 3
 	ToolResultPageBytes       = 4 * 1024
+	InterruptedToolResult     = "error: interrupted before the tool result was recorded. The tool may have run. Check the current state before retrying."
 	StreamInitialBufferBytes  = 64 * 1024
 	StreamMaxBufferBytes      = 1024 * 1024
 	ToolArgPreviewMaxChars    = 60

@@ -390,6 +390,26 @@ func foldEvents(events []threads.Event, saveResult func(int64, string) string) (
 	msgs := make([]llm.Message, 0, len(events)+1)
 	tainted := false
 
+	var pending []llm.ToolCall
+
+	results := map[string]llm.Message{}
+
+	// Close each batch before the next message, even when the original process stopped midway.
+	finishBatch := func() {
+		for _, call := range pending {
+			result, ok := results[call.ID]
+			if !ok {
+				result = llm.Message{Role: "tool", ToolCallID: call.ID, Content: config.InterruptedToolResult}
+			}
+
+			msgs = append(msgs, result)
+		}
+
+		pending = nil
+
+		clear(results)
+	}
+
 	var lastSeq int64
 
 	for _, ev := range events {
@@ -406,14 +426,19 @@ func foldEvents(events []threads.Event, saveResult func(int64, string) string) (
 		case threads.EventUserMessage:
 			var data userMessageData
 			if err := json.Unmarshal(ev.Data, &data); err == nil {
+				finishBatch()
+
 				msgs = append(msgs, llm.Message{Role: "user", Content: data.Content})
 			}
 		case threads.EventLLMResponse:
 			var data llmResponseData
 			if err := json.Unmarshal(ev.Data, &data); err == nil {
+				finishBatch()
+
 				msg := data.Message
 				msg.Role = "assistant"
 				msgs = append(msgs, msg)
+				pending = msg.ToolCalls
 			}
 		case threads.EventToolResult:
 			var data toolResultData
@@ -422,18 +447,20 @@ func foldEvents(events []threads.Event, saveResult func(int64, string) string) (
 					data.ResultPath = saveResult(ev.Sequence, data.Output)
 				}
 
-				msgs = append(msgs, llm.Message{
+				results[data.ToolCallID] = llm.Message{
 					Role:       "tool",
 					ToolCallID: data.ToolCallID,
 					Content:    data.Output,
 					ResultPath: data.ResultPath,
-				})
+				}
 				if data.TaintedAfter {
 					tainted = true
 				}
 			}
 		}
 	}
+
+	finishBatch()
 
 	out := make([]llm.Message, 0, len(msgs)+1)
 	out = append(out, llm.Message{Role: "system", Content: systemPrompt})
