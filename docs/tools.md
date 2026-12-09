@@ -1,10 +1,10 @@
 # Tool flows
 
-Enma exposes five tools to the model. Each diagram follows a request from the model through permission checks and execution, then back to the model with a result. These are approximate flows of the current implementation, not proposed behavior.
+Enma exposes six tools to the model. Each diagram follows a request from the model through permission checks and execution, then back to the model with a result.
 
 ## How to read the diagrams
 
-The harness executes tool calls sequentially. Project tools run through `tools.ExecuteWithContext`. It records results and available permission events, persists session taint, and adds each result to the conversation. Saved threads write one file per result under `tool-results/`. The model sees the thread-relative path, status, and a bounded preview. After processing the response's tool calls, it asks the model for its next response. The model can request another tool or finish its answer.
+The harness executes tool calls sequentially. Project tools run through `tools.ExecuteWithContext`. It records results and available permission events, persists session taint, and adds each result to the conversation. Saved threads write one file per result under `tool-results/`. The model sees the saved path and status, along with the full bounded page for file reads and directory listings when it fits the prompt. Compacted pages retain their header and saved path. Long command failures show the beginning and end of the captured output.
 
 For file tools, relative paths resolve against the project root. Permission checks inspect the real target, including symlinks and the nearest existing parent of a new path. Secret access, sensitive writes, and access outside the project can require approval. Reads under the configured system and Go dependency allowlist are exempt from outside-project approval. All file writes require approval when the session is tainted.
 

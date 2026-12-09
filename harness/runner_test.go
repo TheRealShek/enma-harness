@@ -163,7 +163,7 @@ func TestSavedToolResultsAndRetrievalAfterResume(t *testing.T) {
 		read, list := messages[len(messages)-2], messages[len(messages)-1]
 		if read.ResultPath == "" || list.ResultPath == "" || read.ResultPath == list.ResultPath ||
 			!strings.Contains(read.Content, read.ResultPath) || !strings.Contains(list.Content, list.ResultPath) ||
-			strings.Contains(read.Content, body) {
+			!strings.Contains(read.Content, body) {
 			t.Fatalf("unexpected requests: %q and %q", read.Content, list.Content)
 		}
 
