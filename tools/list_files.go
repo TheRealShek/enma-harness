@@ -119,7 +119,10 @@ func (l *ListFilesTool) run(rawArgs, label string) (string, error) {
 	stoppedByLimit := false
 	stoppedBySizeCap := false
 
-	var selected []string
+	var (
+		selected  []string
+		bytesUsed int
+	)
 
 	for _, e := range entries[firstIdx:] {
 		if hasLimit && len(selected) >= args.Limit {
@@ -140,13 +143,25 @@ func (l *ListFilesTool) run(rawArgs, label string) (string, error) {
 			name += "/"
 		}
 
+		if bytesUsed+len(name)+1 > config.ListFilesMaxBytes {
+			if len(selected) == 0 {
+				return "", fmt.Errorf("entry %d in %q exceeds the %d-byte cap (use offset=%d to skip it)", args.Offset, label, config.ListFilesMaxBytes, args.Offset+1)
+			}
+
+			stoppedBySizeCap = true
+
+			break
+		}
+
 		selected = append(selected, name)
+		bytesUsed += len(name) + 1
 	}
 
 	entryA := args.Offset
 	entryB := args.Offset + len(selected) - 1
 
 	header := fmt.Sprintf("List %q (entries %d-%d of %d)", label, entryA, entryB, total)
+
 	if !stoppedBySizeCap && !stoppedByLimit && args.Offset == 1 {
 		entryWord := "entries"
 		if total == 1 {

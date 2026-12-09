@@ -32,10 +32,11 @@ func Chat(messages []Message, onToken func(token string, isThinking bool)) (Mess
 func ChatWithEndpoint(ctx context.Context, apiURL, model string, messages []Message, onToken func(token string, isThinking bool)) (Message, Usage, error) {
 	// Build and send the streaming chat completions request.
 	reqBody := Request{
-		Model:    cmp.Or(model, config.DefaultModel),
-		Messages: messages,
-		Tools:    tools.Specs(),
-		Stream:   true,
+		Model:     cmp.Or(model, config.DefaultModel),
+		Messages:  messages,
+		Tools:     tools.Specs(),
+		MaxTokens: config.ContextReplyTokens,
+		Stream:    true,
 		StreamOptions: &StreamOption{
 			IncludeUsage: true,
 		},
@@ -104,6 +105,10 @@ func readSSEStream(body io.Reader, onToken func(token string, isThinking bool)) 
 		}
 
 		for _, choice := range chunk.Choices {
+			if choice.FinishReason != nil && *choice.FinishReason == "length" {
+				return nil, fmt.Errorf("model reply exceeded its token budget and was cut short; ask for a smaller step")
+			}
+
 			acc.applyDelta(choice.Delta, onToken)
 		}
 	}
@@ -221,9 +226,7 @@ func (a *streamAccumulator) finalize(messages []Message) (Message, Usage, error)
 	}
 
 	if usage.PromptTokens == 0 {
-		for _, msg := range messages {
-			usage.PromptTokens += (len(msg.Content) + 3) / 4
-		}
+		usage.PromptTokens = EstimatePromptTokens(messages)
 	}
 
 	if usage.TotalTokens == 0 {
@@ -231,4 +234,26 @@ func (a *streamAccumulator) finalize(messages []Message) (Message, Usage, error)
 	}
 
 	return reply, usage, nil
+}
+
+// EstimatePromptTokens includes the tool schemas and message fields sent to the endpoint.
+func EstimatePromptTokens(messages []Message) int {
+	schema, _ := json.Marshal(tools.Specs())
+
+	total := estimateBytes(len(schema))
+	for _, message := range messages {
+		total += EstimateMessageTokens(message)
+	}
+
+	return total
+}
+
+// EstimateMessageTokens includes tool arguments, reasoning and message framing.
+func EstimateMessageTokens(message Message) int {
+	encoded, _ := json.Marshal(message)
+	return estimateBytes(len(encoded)) + config.ContextMessageOverhead
+}
+
+func estimateBytes(size int) int {
+	return (size + config.ContextBytesPerToken - 1) / config.ContextBytesPerToken
 }

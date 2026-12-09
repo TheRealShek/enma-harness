@@ -197,14 +197,16 @@ func TestChatUsageAndFallback(t *testing.T) {
 			return sseResponse(stream), nil
 		})
 
-		_, usage, err := Chat([]Message{{Role: "user", Content: "12345678"}}, nil)
+		messages := []Message{{Role: "user", Content: "12345678"}}
+
+		_, usage, err := Chat(messages, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
 
-		// Prompt: (8+3)/4 = 2. Completion: (4+3)/4 + (5+3)/4 = 1 + 2 = 3. Total = 5.
-		if usage.PromptTokens != 2 || usage.CompletionTokens != 3 || usage.TotalTokens != 5 {
-			t.Errorf("usage = %+v, want Prompt=2 Completion=3 Total=5", usage)
+		prompt := EstimatePromptTokens(messages)
+		if usage.PromptTokens != prompt || usage.CompletionTokens != 3 || usage.TotalTokens != prompt+3 {
+			t.Errorf("usage = %+v, want Prompt=%d Completion=3 Total=%d", usage, prompt, prompt+3)
 		}
 	})
 }
@@ -225,5 +227,22 @@ func TestChatHTTPError(t *testing.T) {
 
 	if !strings.Contains(err.Error(), "502") || !strings.Contains(err.Error(), "upstream down") {
 		t.Errorf("unexpected error message: %v", err)
+	}
+}
+
+func TestChatRejectsTruncatedToolCalls(t *testing.T) {
+	stream := strings.Join([]string{
+		`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call","function":{"name":"write_file","arguments":"{\"path\":"}}]}}]}`,
+		`data: {"choices":[{"delta":{},"finish_reason":"length"}]}`,
+		"data: [DONE]",
+	}, "\n")
+
+	withMockTransport(t, func(req *http.Request) (*http.Response, error) {
+		return sseResponse(stream), nil
+	})
+
+	reply, _, err := Chat(nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "token budget") || len(reply.ToolCalls) != 0 {
+		t.Fatalf("expected truncated response error with no tool calls, got %+v, %v", reply, err)
 	}
 }

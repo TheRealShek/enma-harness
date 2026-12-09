@@ -95,7 +95,7 @@ func (s *Session) runCommand(ctx context.Context, rawArgs string) string {
 	return string(encoded)
 }
 
-// commandOutput drains both streams without retaining more than the configured limit.
+// commandOutput drains both streams while preserving the last bytes within the capture cap.
 type commandOutput struct {
 	mu        sync.Mutex
 	data      []byte
@@ -106,9 +106,17 @@ func (o *commandOutput) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 
-	remaining := config.RunOutputMaxBytes - len(o.data)
-	o.data = append(o.data, p[:min(len(p), remaining)]...)
-	o.truncated = o.truncated || len(p) > remaining
+	written := len(p)
 
-	return len(p), nil
+	excess := len(o.data) + len(p) - config.RunOutputMaxBytes
+	if excess > 0 {
+		o.truncated = true
+		dropped := min(excess, len(o.data))
+		o.data = o.data[:copy(o.data, o.data[dropped:])]
+		p = p[excess-dropped:]
+	}
+
+	o.data = append(o.data, p...)
+
+	return written, nil
 }

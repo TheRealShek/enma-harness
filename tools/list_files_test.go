@@ -197,3 +197,31 @@ func TestListFilesRun(t *testing.T) {
 		}
 	})
 }
+
+func TestListFilesByteCapKeepsPagination(t *testing.T) {
+	dir := t.TempDir()
+	namePrefix := strings.Repeat("file", 48)
+
+	for n := range 60 {
+		name := fmt.Sprintf("%s-%02d", namePrefix, n)
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out, err := (&ListFilesTool{}).run(fmt.Sprintf(`{"path":%q}`, dir), ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Forty-one names and their newlines fit in 8 KiB.
+	if !strings.Contains(out, "use offset=42 for next page") || !strings.Contains(out, namePrefix+"-40") ||
+		strings.Contains(out, namePrefix+"-41") {
+		t.Fatalf("listing did not stop at the configured byte cap")
+	}
+
+	out, err = (&ListFilesTool{}).run(fmt.Sprintf(`{"path":%q,"offset":42}`, dir), ".")
+	if err != nil || !strings.Contains(out, namePrefix+"-41") {
+		t.Fatalf("could not resume listing after the byte cap: %v", err)
+	}
+}

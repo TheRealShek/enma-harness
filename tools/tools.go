@@ -43,6 +43,7 @@ var All = []Tool{
 	&EditFileTool{},
 	&WriteFileTool{},
 	&RunCommandTool{},
+	&ReadToolResultTool{},
 }
 
 // Specs formats registered tools into the OpenAI function schema expected by the API.

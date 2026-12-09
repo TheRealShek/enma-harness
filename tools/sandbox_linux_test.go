@@ -80,8 +80,8 @@ func TestRunCommandSandbox(t *testing.T) {
 		t.Fatalf("stderr/exit status lost: %+v", result)
 	}
 
-	result = run("head -c 40000 /dev/zero")
-	if !result.Truncated || len(result.Output) != config.RunOutputMaxBytes {
+	result = run("head -c 40000 /dev/zero; printf end-of-output")
+	if !result.Truncated || len(result.Output) != config.RunOutputMaxBytes || !strings.HasSuffix(result.Output, "end-of-output") {
 		t.Fatalf("output limit not enforced: bytes=%d truncated=%v", len(result.Output), result.Truncated)
 	}
 }
