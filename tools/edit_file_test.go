@@ -282,3 +282,32 @@ func TestEditFileRun(t *testing.T) {
 		}
 	})
 }
+
+func TestEditExcerptsRespectTrust(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "untrusted"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	content := "package sample\nfunc main() {\n\treturn value\n}\n"
+	for _, path := range []string{"main.go", "untrusted/main.go"} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		session := &Session{ProjectRoot: root}
+		args := editFileArgs{Path: path, Target: "    return value", Replacement: "\treturn next"}
+
+		out := ExecuteWithSession(session, "edit_file", mustJSON(t, args))
+		if strings.Contains(out, "\n\treturn value") != (path == "main.go") {
+			t.Fatalf("unexpected diagnostic for %s: %q", path, out)
+		}
+
+		args.Target = "\treturn value"
+
+		out = ExecuteWithSession(session, "edit_file", mustJSON(t, args))
+		if strings.Contains(out, "\n\treturn next") != (path == "main.go") || strings.Contains(out, root) {
+			t.Fatalf("unexpected edit result for %s: %q", path, out)
+		}
+	}
+}

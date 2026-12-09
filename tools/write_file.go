@@ -11,6 +11,9 @@ import (
 	"unicode/utf8"
 )
 
+// OverwriteExistingFile identifies whole-file replacements that need a human decision.
+const OverwriteExistingFile = "overwrite existing file"
+
 type WriteFileTool struct{}
 
 type writeFileArgs struct {
@@ -24,7 +27,7 @@ func (w *WriteFileTool) Name() string {
 }
 
 func (w *WriteFileTool) Description() string {
-	return "Create a new file with UTF-8 content. Also can Create missing parent folders. Set overwrite: true to replace an existing file."
+	return "Create a UTF-8 file and any missing parent directories. Use edit_file to change existing files. Replacing a non-empty file requires overwrite: true and fresh human approval."
 }
 
 func (w *WriteFileTool) Parameters() map[string]any {
@@ -41,7 +44,7 @@ func (w *WriteFileTool) Parameters() map[string]any {
 			},
 			"overwrite": map[string]any{
 				"type":        "boolean",
-				"description": "Replaces file if it already exists. Default is false.",
+				"description": "Request whole-file replacement. Replacing a non-empty file needs fresh human approval. Default is false.",
 			},
 		},
 		"required": []string{"path", "content"},
@@ -50,6 +53,11 @@ func (w *WriteFileTool) Parameters() map[string]any {
 
 // Run creates a new UTF-8 file (and any missing parent directories), or overwrites an existing one when overwrite is true.
 func (w *WriteFileTool) Run(rawArgs string) (string, error) {
+	return w.runWrite(rawArgs, "", nil)
+}
+
+// runWrite checks the existing file before asking for a whole-file replacement.
+func (w *WriteFileTool) runWrite(rawArgs, label string, approve func(string) string) (string, error) {
 	var args writeFileArgs
 
 	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
@@ -66,6 +74,10 @@ func (w *WriteFileTool) Run(rawArgs string) (string, error) {
 		return "", err
 	}
 
+	if label == "" {
+		label = cleanInputLabel(rawPath)
+	}
+
 	if !utf8.ValidString(args.Content) {
 		return "", fmt.Errorf("content is not valid UTF-8")
 	}
@@ -75,25 +87,47 @@ func (w *WriteFileTool) Run(rawArgs string) (string, error) {
 	info, err := os.Lstat(resolvedPath)
 	if err == nil {
 		if !info.Mode().IsRegular() {
-			return "", fmt.Errorf("path %q is not a regular file", rawPath)
+			return "", fmt.Errorf("path %q is not a regular file", label)
 		}
 
 		if !args.Overwrite {
-			return "", fmt.Errorf("file %q already exists", rawPath)
+			return "", fmt.Errorf("file %q already exists; use edit_file to change it", label)
+		}
+
+		if info.Size() > 0 {
+			if approve == nil {
+				return "", fmt.Errorf("replacing non-empty file %q requires human approval; use edit_file", label)
+			}
+
+			if denial := approve(resolvedPath); denial != "" {
+				return "", fmt.Errorf("%s; use edit_file to change %q", strings.TrimPrefix(denial, "error: "), label)
+			}
 		}
 
 		perm = info.Mode().Perm()
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", fmt.Errorf("failed to access file: %w", err)
+		return "", fmt.Errorf("failed to access file %q: %w", label, unwrapPathErr(err))
 	}
 
 	if err := os.MkdirAll(filepath.Dir(resolvedPath), 0o755); err != nil {
-		return "", fmt.Errorf("failed to create parent directory: %w", err)
+		return "", fmt.Errorf("failed to create parent directory for %q: %w", label, unwrapPathErr(err))
 	}
 
-	if err := atomicWriteFile(resolvedPath, []byte(args.Content), perm); err != nil {
-		return "", fmt.Errorf("failed to write file: %w", err)
+	if err := atomicWriteFile(resolvedPath, []byte(args.Content), perm, func(tempPath string) error {
+		if info == nil {
+			return os.Link(tempPath, resolvedPath)
+		}
+
+		current, err := os.Lstat(resolvedPath)
+		if err != nil || !os.SameFile(info, current) || info.Size() != current.Size() ||
+			!info.ModTime().Equal(current.ModTime()) {
+			return fmt.Errorf("file changed while preparing the write; reread it before trying again")
+		}
+
+		return os.Rename(tempPath, resolvedPath)
+	}); err != nil {
+		return "", fmt.Errorf("failed to write file %q: %w", label, unwrapPathErr(err))
 	}
 
-	return fmt.Sprintf("Successfully wrote %q (%d bytes).", rawPath, len(args.Content)), nil
+	return fmt.Sprintf("Successfully wrote %q (%d bytes).", label, len(args.Content)), nil
 }

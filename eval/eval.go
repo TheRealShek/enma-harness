@@ -351,6 +351,30 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 			return tools.ApprovalResponse{Feedback: "this search is outside the automatic inspection rules and is not preapproved. Use read_file with offset and limit to inspect a file's surrounding lines"}
 		}
 
+		family := 1
+		if cmdArgs[0] == "go" && len(cmdArgs) >= 2 {
+			family = 2
+		}
+
+		var suggestion string
+
+		for i, allowedArgs := range allowed {
+			if len(allowedArgs) < family || !slices.Equal(cmdArgs[:family], allowedArgs[:family]) {
+				continue
+			}
+
+			if suggestion != "" {
+				suggestion = ""
+				break
+			}
+
+			suggestion = allowedNames[i]
+		}
+
+		if suggestion != "" {
+			return tools.ApprovalResponse{Feedback: fmt.Sprintf("eval policy requires an exact match; run exactly %q", suggestion)}
+		}
+
 		if len(allowed) == 0 {
 			return tools.ApprovalResponse{Feedback: "eval task has no preapproved commands; only automatic literal inspection commands may run"}
 		}
@@ -359,6 +383,10 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 	}
 
 	return func(req tools.PermissionRequest) tools.ApprovalResponse {
+		if req.Action == tools.OverwriteExistingFile {
+			return tools.ApprovalResponse{Feedback: "headless evals cannot approve replacing a non-empty file; use edit_file to change it"}
+		}
+
 		if req.Tool != "run_command" {
 			approved := approve(req.Action, req.Target, req.Tainted)
 
@@ -370,7 +398,7 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 
 		if req.Tainted {
 			return tools.ApprovalResponse{
-				Feedback:       "eval policy blocks run_command after reading untrusted data",
+				Feedback:       "eval policy blocks run_command for the rest of this thread after reading untrusted data; report the last test result without retrying",
 				BlockedByTaint: req.CleanDecision == tools.Allow || checkCommand(req.Target, req.Directory).Approved,
 			}
 		}

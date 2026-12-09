@@ -33,9 +33,10 @@ The model can't touch your disk on its own. It asks the harness to run a tool re
 
 - `read_file` reads UTF-8 line slices capped by `ReadFileMaxLines` and `ReadFileMaxBytes` (8% of `MaxContextTokens * 4`, using roughly four bytes per token).
 - `list_files` paginates directory entries capped by `ListFilesMaxEntries`, marking folders with `/`.
-- `edit_file` replaces one exact substring in an existing file via `atomicWriteFile` (temp file, `Sync`, `Chmod`, `Rename`).
-- `write_file` creates new UTF-8 files and missing parent folders. It refuses to overwrite an existing file unless `overwrite: true` is passed.
-- `run_command` analyzes Bash syntax, evaluates permissions, and executes inside a fixed Linux sandbox.
+- `edit_file` replaces one exact substring in an existing file via the atomic write helper. It can return bounded source excerpts for trusted project paths.
+- `write_file` creates new UTF-8 files and missing parent folders. Existing files require `overwrite: true`. Non-empty files also require fresh human approval.
+- `run_command` analyzes Bash syntax, evaluates permissions, and executes inside a fixed Linux sandbox. Failed Go commands can suggest a file slice for one verified compiler location.
+- `read_tool_result` pages or searches verified saved output from the active thread.
 
 Why doesn't the CLI call `Run` directly? Because a model can ask to edit `.git/hooks` or follow hidden instructions inside an untrusted file. Every tool call goes through `ExecuteWithSession` instead.
 
@@ -43,7 +44,7 @@ Before a tool runs, `resolveRealPath` walks up to the nearest existing parent fo
 
 1. Writes to `~/.enma` or `AlwaysSensitive` repo paths always ask. Reads, lists, and writes on `SecretPaths` always ask. The CLI offers approval, rejection, or rejection with feedback; file approvals are never remembered.
 2. Outside-project reads and writes ask, except reads and listings inside `/usr`, `GOROOT`, or `GOMODCACHE`. The allowlist checks resolved paths with `filepath.Rel`. Approved reads outside the allowlist taint the session.
-3. Reading or listing a resolved project path named `untrusted` or beneath one taints the session. Writing there does not taint the session. `read_file` wraps each returned slice in `<untrusted_data>` tags. All writes in a tainted session require approval.
+3. Reading or listing a resolved project path named `untrusted` or beneath one taints the session. Writing there does not taint the session. Edit confirmations omit source excerpts for these paths. `read_file` wraps each returned slice in `<untrusted_data>` tags. All writes in a tainted session require approval.
 
 The read allowlist trusts system files and cached Go dependencies. Those dependencies can contain third-party text, so being allowlisted does not establish that their contents are trustworthy.
 

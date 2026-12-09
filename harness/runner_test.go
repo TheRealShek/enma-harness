@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -193,13 +194,18 @@ func TestSavedToolResultsAndRetrievalAfterResume(t *testing.T) {
 
 	args := fmt.Sprintf(`{"path":%q,"limit":128}`, savedPath)
 
-	page := resumed.readToolResult(args)
+	page := resumed.readToolResult(t.Context(), args)
 	if !strings.Contains(page, "original line") || !strings.Contains(page, "next_offset: 128") ||
 		strings.Contains(page, "changed") {
 		t.Fatalf("unexpected saved page: %q", page)
 	}
 
-	if got := resumed.readToolResult(`{"path":"../events.jsonl"}`); !strings.HasPrefix(got, "error:") {
+	query := fmt.Sprintf(`{"path":%q,"query":"original line"}`, savedPath)
+	if got := resumed.readToolResult(t.Context(), query); !strings.Contains(got, "offset ") || !strings.Contains(got, "More matches") {
+		t.Fatalf("unexpected saved search: %q", got)
+	}
+
+	if got := resumed.readToolResult(t.Context(), `{"path":"../events.jsonl"}`); !strings.HasPrefix(got, "error:") {
 		t.Fatalf("unexpected non-result access: %q", got)
 	}
 
@@ -207,7 +213,7 @@ func TestSavedToolResultsAndRetrievalAfterResume(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := resumed.readToolResult(args); !strings.HasPrefix(got, "error:") {
+	if got := resumed.readToolResult(t.Context(), args); !strings.HasPrefix(got, "error:") {
 		t.Fatalf("read an altered result: %q", got)
 	}
 }
@@ -265,5 +271,37 @@ func TestResumeClosesInterruptedToolBatch(t *testing.T) {
 	messages := resumed.Conversation()
 	if len(messages) != 7 || messages[4].ToolCallID != "interrupted" || messages[5].Role != "user" {
 		t.Fatalf("interrupted batch was not repaired on a second resume: %+v", messages)
+	}
+}
+
+func TestSavedResultSearchBackends(t *testing.T) {
+	for _, name := range []string{"rg", "grep", "Go"} {
+		t.Run(name, func(t *testing.T) {
+			var dirs []string
+
+			if name != "Go" {
+				executable, err := exec.LookPath(name)
+				if err != nil {
+					t.Skipf("%s is unavailable", name)
+				}
+
+				dir := t.TempDir()
+				if err := os.Symlink(executable, filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+
+				dirs = []string{dir}
+			}
+
+			got, err := searchToolResult(t.Context(), "α\nfailed: error [E42]\nother\n", "error [E42]", dirs)
+			if err != nil || got != "offset 11 (line 2): failed: error [E42]" {
+				t.Fatalf("search = %q, %v", got, err)
+			}
+
+			got, err = searchToolResult(t.Context(), "error [E42]", "[E43]", dirs)
+			if err != nil || got != "No matches in the saved output." {
+				t.Fatalf("search = %q, %v", got, err)
+			}
+		})
 	}
 }

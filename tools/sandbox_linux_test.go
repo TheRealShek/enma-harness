@@ -237,3 +237,27 @@ func TestRunCommandDeletionTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestGoDiagnosticHintSkipsProtectedPaths(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "untrusted"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{"plain.go", "untrusted/private.go"} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte("package demo\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := os.Symlink(filepath.Join(root, "untrusted/private.go"), filepath.Join(root, "alias.go")); err != nil {
+		t.Fatal(err)
+	}
+
+	output := "/workspace/untrusted/private.go:2:1: synthetic\nalias.go:2:1: synthetic\n./plain.go:1:1: error"
+
+	hint := goDiagnosticHint(root, root, output)
+	if !strings.Contains(hint, `"path":"plain.go","offset":1`) || strings.Contains(hint, root) {
+		t.Fatalf("unexpected diagnostic hint: %q", hint)
+	}
+}

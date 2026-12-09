@@ -118,3 +118,14 @@ func TestPrepareRequestKeepsFailureDiagnosisAtHardLimit(t *testing.T) {
 		t.Fatalf("expected bounded failure diagnosis, got %q", content)
 	}
 }
+
+func TestEditMismatchExcerptReachesModel(t *testing.T) {
+	message := llm.Message{Role: "tool", ResultPath: "tool-results/000001.log",
+		Content: "error: target whitespace differed\nExact source lines 2-3:\n\treturn x",
+	}
+
+	_, preview, _ := describeResult(message, llm.Function{Name: "edit_file"})
+	if !strings.Contains(preview, "Exact source lines 2-3:\n\treturn x") {
+		t.Fatalf("missing exact source in preview: %q", preview)
+	}
+}

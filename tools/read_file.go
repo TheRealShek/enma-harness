@@ -36,7 +36,7 @@ func (r *ReadFileTool) Parameters() map[string]any {
 			},
 			"offset": map[string]any{
 				"type":        "integer",
-				"description": "Start line number. First line is 1.",
+				"description": "Start line number. First line is 1. Use the line from a file:line:column diagnostic to request a nearby slice.",
 			},
 			"limit": map[string]any{
 				"type":        "integer",

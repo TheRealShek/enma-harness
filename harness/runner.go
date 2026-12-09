@@ -249,7 +249,7 @@ func (r *Runner) executeToolCall(ctx context.Context, turn int, tc llm.ToolCall)
 
 	var output string
 	if tc.Function.Name == (&tools.ReadToolResultTool{}).Name() && ctx.Err() == nil {
-		output = r.readToolResult(tc.Function.Arguments)
+		output = r.readToolResult(ctx, tc.Function.Arguments)
 	} else {
 		output = tools.ExecuteWithContext(ctx, r.toolSession, tc.Function.Name, tc.Function.Arguments)
 	}

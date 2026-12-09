@@ -35,6 +35,22 @@ const (
 	InMemoryOnly              = false
 )
 
+// Tool diagnostics and saved result search limits.
+const (
+	ToolResultSearchMatches    = 6
+	ToolResultSearchQueryBytes = 256
+	ToolResultSearchLineBytes  = 320
+	ToolResultSearchTimeout    = 2 * time.Second
+	EditAnchorMinBytes         = 8
+	EditPreviewLines           = 8
+	EditPreviewBytes           = 2048
+	CommandDiagnosticLeadLines = 12
+	CommandDiagnosticReadLines = 32
+)
+
+// Trusted executable directories for saved result search.
+var ToolResultSearchDirs = []string{"/usr/bin", "/bin", "/usr/local/bin"}
+
 // Thread storage settings.
 const (
 	HarnessDirName     = ".enma"

@@ -81,6 +81,10 @@ func (l *ListFilesTool) run(rawArgs, label string) (string, error) {
 				return "", fmt.Errorf("directory does not exist: %q (use project-relative path %q instead of workspace prefix)", label, stripped)
 			}
 
+			if label == "..." {
+				return "", fmt.Errorf("directory does not exist: %q (pass one existing directory path; use %q for the project root)", label, ".")
+			}
+
 			return "", fmt.Errorf("directory does not exist: %q", label)
 		}
 

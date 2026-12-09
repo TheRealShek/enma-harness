@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -21,11 +24,12 @@ type runCommandArgs struct {
 }
 
 type commandResult struct {
-	Output        string `json:"output"`
-	ExitCode      int    `json:"exit_code"`
-	Truncated     bool   `json:"truncated,omitempty"`
-	Error         string `json:"error,omitempty"`
-	SandboxNotice string `json:"sandbox_notice,omitempty"`
+	Output         string `json:"output"`
+	ExitCode       int    `json:"exit_code"`
+	Truncated      bool   `json:"truncated,omitempty"`
+	Error          string `json:"error,omitempty"`
+	SandboxNotice  string `json:"sandbox_notice,omitempty"`
+	DiagnosticHint string `json:"diagnostic_hint,omitempty"`
 }
 
 func (*RunCommandTool) Name() string { return "run_command" }
@@ -90,9 +94,60 @@ func (s *Session) runCommand(ctx context.Context, rawArgs string) string {
 	}
 
 	result := runSandbox(ctx, root, dir, args.Command)
+	if result.ExitCode != 0 && result.Error == "" {
+		if words, ok := ParseSimpleCommandArgs(args.Command); ok && len(words) >= 2 && words[0] == "go" &&
+			(words[1] == "test" || words[1] == "build" || words[1] == "vet") {
+			result.DiagnosticHint = goDiagnosticHint(root, dir, result.Output)
+		}
+	}
+
 	encoded, _ := json.Marshal(result)
 
 	return string(encoded)
+}
+
+var goDiagnostic = regexp.MustCompile(`^([^:\r\n]+[.]go):([1-9][0-9]*):[1-9][0-9]*: `)
+
+// goDiagnosticHint turns one compiler location into a normal, permission-checked read.
+func goDiagnosticHint(root, dir, output string) string {
+	for line := range strings.SplitSeq(output, "\n") {
+		match := goDiagnostic.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+
+		path := match[1]
+		switch {
+		case strings.HasPrefix(path, config.RunSandboxRoot+"/"):
+			path = filepath.Join(root, strings.TrimPrefix(path, config.RunSandboxRoot+"/"))
+		case !filepath.IsAbs(path):
+			path = filepath.Join(dir, path)
+		default:
+			continue
+		}
+
+		target, err := resolveRealPath(path)
+		if err != nil || !trustedPreviewPath(root, path) || !trustedPreviewPath(root, target) {
+			continue
+		}
+
+		info, err := os.Stat(target)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+
+		number, err := strconv.Atoi(match[2])
+		if err != nil {
+			continue
+		}
+
+		label, _ := json.Marshal(formatDisplayPath(root, path))
+
+		return fmt.Sprintf(`Inspect line %d with read_file {"path":%s,"offset":%d,"limit":%d}`,
+			number, label, max(1, number-config.CommandDiagnosticLeadLines), config.CommandDiagnosticReadLines)
+	}
+
+	return ""
 }
 
 // commandOutput drains both streams while preserving the last bytes within the capture cap.
