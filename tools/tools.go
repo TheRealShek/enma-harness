@@ -126,9 +126,36 @@ func ExecuteWithContext(ctx context.Context, s *Session, name, rawArgs string) s
 	}
 
 	var out string
-	if lt, ok := t.(labeledTool); ok && hasPath {
-		out, err = lt.run(normalizedArgs, displayLabel)
-	} else {
+
+	switch tool := t.(type) {
+	case *EditFileTool:
+		preview := hasPath && !filepath.IsAbs(displayLabel) && trustedPreviewPath(realRoot, realTarget) &&
+			trustedPreviewPath(realRoot, filepath.Join(realRoot, displayLabel))
+		out, err = tool.runEdit(normalizedArgs, displayLabel, preview)
+	case *WriteFileTool:
+		if !hasPath {
+			out, err = tool.Run(normalizedArgs)
+			break
+		}
+
+		out, err = tool.runWrite(normalizedArgs, displayLabel, func() string {
+			approved, denial := s.authorize(PermissionRequest{
+				Tool: name, Action: OverwriteExistingFile, Target: realTarget, Decision: Ask,
+				Reason: "replacing a non-empty file requires fresh approval",
+			})
+			if !approved {
+				return denial
+			}
+
+			return ""
+		})
+	case labeledTool:
+		if hasPath {
+			out, err = tool.run(normalizedArgs, displayLabel)
+		} else {
+			out, err = t.Run(normalizedArgs)
+		}
+	default:
 		out, err = t.Run(normalizedArgs)
 	}
 
@@ -147,6 +174,12 @@ func ExecuteWithContext(ctx context.Context, s *Session, name, rawArgs string) s
 	}
 
 	return out
+}
+
+// trustedPreviewPath allows source hints only for regular project locations with no read gate.
+func trustedPreviewPath(root, path string) bool {
+	return !isOutsideProjectRoot(root, path) && !isUntrustedPath(root, path) &&
+		!matchesSensitivePath(root, path, config.SecretPaths) && !isHarnessStatePath(path)
 }
 
 type labeledTool interface {
@@ -265,11 +298,16 @@ func prepareToolPath(projectRoot, toolName, rawArgs string) (string, string, str
 	return realPath, displayLabel, rawArgs, true
 }
 
-// unwrapPathErr strips os.PathError so wrapped errors do not echo rewritten absolute paths.
+// unwrapPathErr removes host paths from filesystem errors.
 func unwrapPathErr(err error) error {
 	var pe *os.PathError
 	if errors.As(err, &pe) {
 		return pe.Err
+	}
+
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Err
 	}
 
 	return err

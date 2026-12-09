@@ -246,13 +246,13 @@ func TestPromptFuncForTask(t *testing.T) {
 			name:         "extra flag denied",
 			req:          tools.PermissionRequest{Tool: "run_command", Target: "go test -v ./...", Scope: "go test"},
 			want:         false,
-			wantFeedback: "exact match",
+			wantFeedback: `run exactly "go test ./..."`,
 		},
 		{
 			name:         "different target in same family denied",
 			req:          tools.PermissionRequest{Tool: "run_command", Target: "go test ./eval", Scope: "go test"},
 			want:         false,
-			wantFeedback: "exact match",
+			wantFeedback: `run exactly "go test ./..."`,
 		},
 		{
 			name: "exact non-family command allowed",
@@ -263,7 +263,7 @@ func TestPromptFuncForTask(t *testing.T) {
 			name:         "extra arg on non-family command denied",
 			req:          tools.PermissionRequest{Tool: "run_command", Target: "pytest -q"},
 			want:         false,
-			wantFeedback: "exact match",
+			wantFeedback: `run exactly "pytest"`,
 		},
 		{
 			name:         "compound command denied",
@@ -299,6 +299,11 @@ func TestPromptFuncForTask(t *testing.T) {
 			want: true,
 		},
 		{
+			name:         "non-empty overwrite denied even when project approvals are enabled",
+			req:          tools.PermissionRequest{Tool: "write_file", Action: tools.OverwriteExistingFile, Target: filepath.Join(root, "main.go")},
+			wantFeedback: "use edit_file",
+		},
+		{
 			name: "file tool outside project denied",
 			req:  tools.PermissionRequest{Tool: "write_file", Action: "write file", Target: "/tmp/outside.go"},
 			want: false,
@@ -316,7 +321,7 @@ func TestPromptFuncForTask(t *testing.T) {
 				t.Fatalf("prompt(%+v).Feedback = %q, want substring %q", tc.req, resp.Feedback, tc.wantFeedback)
 			}
 
-			if !tc.want && tc.req.Tool == "run_command" && !tc.req.Tainted && !strings.Contains(resp.Feedback, `"go test ./...", "pytest"`) {
+			if !tc.want && tc.req.Tool == "run_command" && !tc.req.Tainted && !strings.HasPrefix(tc.wantFeedback, "run exactly") && !strings.Contains(resp.Feedback, `"go test ./...", "pytest"`) {
 				t.Fatalf("prompt(%+v).Feedback = %q, want preapproved command list", tc.req, resp.Feedback)
 			}
 		})
@@ -377,7 +382,7 @@ func TestEvalSessionDoesNotReuseGrants(t *testing.T) {
 		t.Fatalf("second event = %+v, want denied Ask", events[1])
 	}
 
-	if !strings.HasPrefix(out, "error: action denied") || !strings.Contains(out, "exact match to a preapproved command") {
+	if !strings.HasPrefix(out, "error: action denied") || !strings.Contains(out, "run exactly") {
 		t.Fatalf("expected second target in same family to be denied with feedback, got %q", out)
 	}
 }

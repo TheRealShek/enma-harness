@@ -10,7 +10,7 @@ Install Go and start an OpenAI-compatible chat completions server. The default b
 go run .
 ```
 
-Enter a request at the `You:` prompt. Threads and captured tool output are saved under `~/.enma/threads/`. Enma shows complete file and directory pages when they fit, then shortens older results as the context fills. It can read saved output on demand.
+Enter a request at the `You:` prompt. Threads and captured tool output are saved under `~/.enma/threads/`. Enma shows complete file and directory pages when they fit, then shortens older results as the context fills. It can page or search saved output on demand. Whole-file replacement of a non-empty file requires your approval.
 
 - `/threads [page]` lists saved threads for the current directory.
 - `/resume [name-or-id]` resumes a thread or opens the thread picker.

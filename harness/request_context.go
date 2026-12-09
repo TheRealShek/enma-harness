@@ -135,19 +135,31 @@ func describeResult(message llm.Message, fn llm.Function) (note, preview string,
 	preview = note
 
 	switch {
+	case toolError && fn.Name == "edit_file" && body != first:
+		preview += "\n" + failurePreview(strings.TrimPrefix(body, first+"\n"), config.ToolResultPreviewBytes, config.ToolResultPreviewLines)
 	case filePage:
 		preview += strings.TrimPrefix(body, header)
-		note += "\nPage content omitted to fit the prompt. Use read_tool_result with the saved output path."
+		note += "\nPage content omitted to fit the prompt. Use read_tool_result with the saved output path and query to search."
 	case fn.Name == "read_tool_result" && !toolError:
 		preview += "\n" + body
 	case failed && body != "":
-		preview += "\n" + failurePreview(body, config.ToolResultPreviewBytes, config.ToolResultPreviewLines)
+		shortened := failurePreview(body, config.ToolResultPreviewBytes, config.ToolResultPreviewLines)
+
+		preview += "\n" + shortened
+		if shortened != strings.TrimRight(body, "\n") {
+			preview += "\nUse read_tool_result with query to search the saved output."
+		}
+
 		note += "\n" + failurePreview(body, config.ToolResultDiagnosticBytes, config.ToolResultDiagnosticLines)
 		priority = 2
 	case body != "" && body != header && !toolError:
+		if fn.Name == "edit_file" || fn.Name == "write_file" {
+			body = strings.TrimPrefix(body, header+"\n")
+		}
+
 		tail := tailPreview(body, config.ToolResultPreviewBytes, config.ToolResultPreviewLines)
 		if tail != strings.TrimRight(body, "\n") {
-			preview += "\nShowing the end of the saved output."
+			preview += "\nShowing the end of the saved output. Use read_tool_result with query to search."
 		}
 
 		preview += "\n" + tail

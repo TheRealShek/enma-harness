@@ -72,12 +72,22 @@ func TestWriteFileRun(t *testing.T) {
 			t.Fatalf("expected already exists error, got %v", err)
 		}
 
-		if _, err := tool.Run(mustJSON(t, writeFileArgs{
-			Path:      path,
-			Content:   "new",
-			Overwrite: true,
-		})); err != nil {
-			t.Fatalf("unexpected error: %v", err)
+		args := mustJSON(t, writeFileArgs{Path: "existing.txt", Content: "new", Overwrite: true})
+
+		session := &Session{ProjectRoot: dir}
+		if output := ExecuteWithSession(session, "write_file", args); !strings.Contains(output, "requires fresh approval") {
+			t.Fatalf("expected denial, got %q", output)
+		}
+
+		if data, err := os.ReadFile(path); err != nil || string(data) != "old" {
+			t.Fatalf("denial changed file: %q, %v", data, err)
+		}
+
+		session.Prompt = func(request PermissionRequest) ApprovalResponse {
+			return ApprovalResponse{Approved: request.Action == OverwriteExistingFile}
+		}
+		if output := ExecuteWithSession(session, "write_file", args); output != `Successfully wrote "existing.txt" (3 bytes).` {
+			t.Fatalf("unexpected output: %s", output)
 		}
 
 		got, err := os.ReadFile(path)
