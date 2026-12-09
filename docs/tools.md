@@ -145,6 +145,8 @@ The AST provides structure; policy determines permission. Recognized literal ins
 
 Eligible Go and Git command types can receive session grants with the same flags and working directory while package or path targets vary. Every new request is analyzed before a grant is considered. Grants expire on exit, `/new`, or `/resume`; they are not restored from logs. A rejected request never executes, and a corrected request passes through the whole flow again.
 
+Shell negation (`!`) requires fresh approval in interactive sessions and is rejected in headless evals. Eval command denials identify unsupported shell syntax and show preapproved commands when available.
+
 The sandbox mounts the writable project at `/workspace` and configured runtime paths read-only. It uses private home and temporary directories, a clean environment, and no network. Existing secret paths and project paths named `untrusted` are masked. Existing sensitive metadata is read-only. A working directory within a masked untrusted path is rejected. Use `read_file` or `list_files` to inspect marked paths. Defaults are a 30-second execution timeout, a 16 KiB command limit, and the last 32 KiB of retained combined stdout/stderr. Results include `output`, `exit_code`, and optional `truncated`, `error`, and `sandbox_notice` fields. The notice tells the model when untrusted project paths were masked. Early validation and permission failures return error text.
 
 This initial profile has no rollback or CPU, memory, disk, or process-count quotas. Opaque approved programs can still modify the writable project and create new sensitive paths. See `docs/architecture.md` for the sandbox's remaining limits.

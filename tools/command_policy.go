@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -32,7 +33,7 @@ func analyzeCommand(command, root, dir string, tainted bool) PermissionRequest {
 	syntax.Walk(tree, func(node syntax.Node) bool {
 		switch n := node.(type) {
 		case *syntax.Stmt:
-			if n.Background || n.Coprocess || n.Disown || len(n.Redirs) != 0 {
+			if n.Negated || n.Background || n.Coprocess || n.Disown || len(n.Redirs) != 0 {
 				simple = false
 			}
 		case *syntax.CallExpr:
@@ -144,45 +145,60 @@ func analyzeCommand(command, root, dir string, tainted bool) PermissionRequest {
 
 // ParseSimpleCommandArgs extracts literal argv from a single simple Bash command.
 func ParseSimpleCommandArgs(command string) ([]string, bool) {
+	args, err := ParseSimpleCommand(command)
+
+	return args, err == nil
+}
+
+// ParseSimpleCommand returns literal argv or describes the syntax preventing a match.
+func ParseSimpleCommand(command string) ([]string, error) {
 	tree, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
-	if err != nil || len(tree.Stmts) != 1 {
-		return nil, false
+	if err != nil || len(tree.Stmts) == 0 {
+		return nil, errors.New("submit a valid, non-empty Bash command")
 	}
 
-	simple := true
-
-	var calls [][]string
-
-	syntax.Walk(tree, func(node syntax.Node) bool {
-		switch n := node.(type) {
-		case *syntax.Stmt:
-			if n.Background || n.Coprocess || n.Disown || len(n.Redirs) != 0 {
-				simple = false
-			}
-		case *syntax.CallExpr:
-			args, literal := literalArgs(n.Args)
-			if !literal || len(n.Assigns) != 0 || len(args) == 0 {
-				simple = false
-			}
-
-			if literal && len(args) != 0 {
-				calls = append(calls, args)
-			}
-		case *syntax.File, *syntax.Word, *syntax.Lit, *syntax.SglQuoted, *syntax.DblQuoted:
-		default:
-			if node != nil {
-				simple = false
-			}
+	stmt := tree.Stmts[0]
+	switch {
+	case stmt.Negated:
+		return nil, errors.New(`remove shell negation "!"`)
+	case stmt.Background:
+		return nil, errors.New(`remove background operator "&"`)
+	case stmt.Coprocess || stmt.Disown:
+		return nil, errors.New("remove the coprocess or disown operator")
+	case len(tree.Stmts) > 1:
+		return nil, errors.New(`remove the extra statement separated by ";" or a newline`)
+	case len(stmt.Redirs) > 0:
+		redir := stmt.Redirs[0]
+		if redir.N != nil && redir.N.Value == "2" && redir.Op == syntax.DplOut && redir.Word.Lit() == "1" {
+			return nil, errors.New(`remove redirect "2>&1" because run_command already combines stdout and stderr`)
 		}
 
-		return true
-	})
-
-	if !simple || len(calls) != 1 {
-		return nil, false
+		return nil, fmt.Errorf("remove redirect operator %q", redir.Op.String())
 	}
 
-	return calls[0], true
+	switch cmd := stmt.Cmd.(type) {
+	case *syntax.BinaryCmd:
+		if left, ok := cmd.X.Cmd.(*syntax.CallExpr); ok && len(left.Args) > 0 && left.Args[0].Lit() == "cd" && cmd.Op == syntax.AndStmt {
+			return nil, errors.New(`remove the "cd ... &&" prefix and use cwd if a different working directory is needed`)
+		}
+
+		return nil, fmt.Errorf("remove compound command operator %q", cmd.Op.String())
+	case *syntax.CallExpr:
+		if len(cmd.Assigns) != 0 {
+			return nil, errors.New("remove shell assignments")
+		}
+
+		args, ok := literalArgs(cmd.Args)
+		if !ok {
+			return nil, errors.New("use literal arguments without shell expansions, unquoted globs, or escapes")
+		}
+
+		if len(args) > 0 {
+			return args, nil
+		}
+	}
+
+	return nil, errors.New("submit a single command without shell groups or control flow")
 }
 
 // literalArgs accepts quoted text but leaves expansion and escaped syntax unclassified.

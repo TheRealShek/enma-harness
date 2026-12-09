@@ -269,7 +269,17 @@ func TestPromptFuncForTask(t *testing.T) {
 			name:         "compound command denied",
 			req:          tools.PermissionRequest{Tool: "run_command", Target: "go test ./... && echo done"},
 			want:         false,
-			wantFeedback: "single literal command",
+			wantFeedback: `operator "&&"`,
+		},
+		{
+			name:         "output redirect denied",
+			req:          tools.PermissionRequest{Tool: "run_command", Target: "go test ./... 2>&1"},
+			wantFeedback: `remove redirect "2>&1" because run_command already combines stdout and stderr`,
+		},
+		{
+			name:         "negation denied",
+			req:          tools.PermissionRequest{Tool: "run_command", Target: "! go test ./..."},
+			wantFeedback: `shell negation "!"`,
 		},
 		{
 			name:         "unlisted command denied",
@@ -306,7 +316,7 @@ func TestPromptFuncForTask(t *testing.T) {
 				t.Fatalf("prompt(%+v).Feedback = %q, want substring %q", tc.req, resp.Feedback, tc.wantFeedback)
 			}
 
-			if !tc.want && tc.req.Tool == "run_command" && !tc.req.Tainted && !strings.Contains(resp.Feedback, "go test ./..., pytest") {
+			if !tc.want && tc.req.Tool == "run_command" && !tc.req.Tainted && !strings.Contains(resp.Feedback, `"go test ./...", "pytest"`) {
 				t.Fatalf("prompt(%+v).Feedback = %q, want preapproved command list", tc.req, resp.Feedback)
 			}
 		})
@@ -315,6 +325,16 @@ func TestPromptFuncForTask(t *testing.T) {
 	emptyPrompt := PromptFuncForTask(Task{ApprovalPolicy: "allow_project"}, root)
 	if resp := emptyPrompt(tools.PermissionRequest{Tool: "run_command", Target: "go test ./..."}); resp.Approved || !strings.Contains(resp.Feedback, "no preapproved commands") {
 		t.Fatalf("empty allowlist response = %+v, want denial with empty-allowlist feedback", resp)
+	}
+}
+
+func TestDisplayAllowedCommands(t *testing.T) {
+	commands := []string{"go test ./...", "echo 'first\nsecond'", strings.Repeat("x", config.EvalCommandListBytes), "pwd"}
+	display := displayAllowedCommands(commands)
+	want := `"go test ./...", "echo 'first\nsecond'", "pwd" (some commands omitted from this display)`
+
+	if display != want {
+		t.Fatalf("display = %q, want %q", display, want)
 	}
 }
 

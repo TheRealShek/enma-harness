@@ -83,3 +83,5 @@ The context badge uses the messages sent in the request and prefers provider usa
 ## 5. Runner and CLI loop (`harness/runner.go`, `cli/`, `main.go`)
 
 `harness/runner.go` decouples the prompt-model-tool loop (`Runner.RunPrompt`) from terminal I/O so it can run both interactively and headless. `cli/interactive.go` and `cli/commands.go` wire `threads.Store`, `tools.Session`, and `Runner` for the `You:` loop, while `cli/eval_cmd.go` drives `eval/`. `main.go` dispatches `eval` vs. interactive mode. No thread folder is created on disk until you send a real prompt, so slash-only sessions (`/threads`, `/resume`, `/rename`, `/new`) leave nothing behind.
+
+The eval CLI creates each runner with a task-specific system prompt built from the shared default and the eval policy. The runner sends it on the first request and records it in `thread.started` for replay. Interactive runners start with the shared default.

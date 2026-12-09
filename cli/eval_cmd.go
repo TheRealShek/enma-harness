@@ -59,7 +59,7 @@ func RunEvalCommand(args []string) int {
 				Prompt:        eval.PromptFuncForTask(task, workDir),
 			}
 
-			runner := harness.NewRunner(store, workDir, toolSession)
+			runner := harness.NewRunnerWithSystemPrompt(store, workDir, toolSession, eval.SystemPromptForTask(task))
 			runner.Model = *model
 			runner.APIURL = *apiURL
 			runner.MaxTurns = task.MaxTurns
