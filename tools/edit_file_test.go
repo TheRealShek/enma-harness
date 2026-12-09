@@ -19,6 +19,43 @@ func mustJSON(t *testing.T, v any) string {
 	return string(data)
 }
 
+func TestMalformedEditArgumentsLeaveFileUnchanged(t *testing.T) {
+	const original = "dispatch := makeDispatch()\n"
+
+	root := t.TempDir()
+	path := filepath.Join(root, "handler.go")
+
+	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	session := &Session{ProjectRoot: root}
+	for _, tc := range []struct {
+		args string
+		want string
+	}{
+		{`{"path":"handler.go","target":"dispatch := makeDispatch()","replace":"dispatch := newDispatch()"}`, `unknown field "replace"`},
+		{`{"path":"handler.go","target":"dispatch := makeDispatch()"}`, "replacement is required"},
+		{`{"path":"handler.go","target":"dispatch := makeDispatch()","replacement":null}`, "replacement is required"},
+		{`{"path":"handler.go","target":"dispatch := makeDispatch()","replacement":false}`, "replacement must be a string"},
+		{`{"path":"handler.go","replacement":"x"}`, "target is required"},
+		{`{"path":"handler.go","target":null,"replacement":"x"}`, "target is required"},
+		{`{"target":"x","replacement":"x"}`, "path is required"},
+		{`{"path":null,"target":"x","replacement":"x"}`, "path is required"},
+		{`{"Path":"handler.go","target":"dispatch := makeDispatch()","replacement":""}`, `unknown field "Path"`},
+	} {
+		result := ExecuteWithSession(session, "edit_file", tc.args)
+		if !strings.Contains(result, tc.want) {
+			t.Errorf("edit %s returned %q, want %q", tc.args, result, tc.want)
+		}
+
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != original {
+			t.Fatalf("malformed edit changed the file to %q (read error: %v)", got, err)
+		}
+	}
+}
+
 func TestEditFileRun(t *testing.T) {
 	tool := &EditFileTool{}
 
@@ -217,17 +254,17 @@ func TestEditFileRun(t *testing.T) {
 			{
 				name:    "target not found",
 				rawArgs: mustJSON(t, editFileArgs{Path: multiPath, Target: "missing"}),
-				wantErr: "not found",
+				wantErr: "Copy a short, unique block verbatim from the latest read into target. Put proposed changes in replacement",
 			},
 			{
 				name:    "whitespace mismatch",
 				rawArgs: mustJSON(t, editFileArgs{Path: indentPath, Target: "func main() { return }"}),
-				wantErr: "indentation or whitespace differed",
+				wantErr: "Copy the exact tabs, spaces, and newlines from the current file",
 			},
 			{
 				name:    "duplicate target",
 				rawArgs: mustJSON(t, editFileArgs{Path: multiPath, Target: "foo"}),
-				wantErr: "appears 2 times",
+				wantErr: "Include an adjacent unchanged line in target",
 			},
 		}
 

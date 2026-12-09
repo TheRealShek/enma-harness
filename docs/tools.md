@@ -61,7 +61,7 @@ Output begins with a `List "<path>" (complete, N entries)` or `List "<path>" (en
 
 ## `edit_file`
 
-**Purpose:** Replace one exact occurrence of text in an existing file. **Inputs:** required `path`, `target`, and `replacement`. An empty replacement deletes the matched text.
+**Purpose:** Replace one exact occurrence of text in an existing file. **Inputs:** `path`, `target`, and `replacement` are required strings. Unknown fields and `null` values are rejected. An explicit empty replacement deletes the matched text.
 
 ```mermaid
 flowchart TD
@@ -82,7 +82,7 @@ flowchart TD
     N -.->|Another edit needed| M
 ```
 
-No match or multiple matches returns an error without editing. A whitespace-only mismatch can produce a diagnostic hint, but the tool never performs a fuzzy replacement. It uses the shared atomic-write helper to replace the file through a temporary file in the same directory.
+Copy a short, unique block of current file text verbatim into `target` and put the desired text in `replacement`. If the target is missing, reread the relevant range if it changed and copy the exact text. For whitespace differences, preserve tabs, spaces, and newlines. For duplicate matches, add adjacent unchanged text to identify the intended occurrence. Mismatches leave the file untouched. Successful edits use the shared atomic-write helper.
 
 ## `write_file`
 

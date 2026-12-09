@@ -25,7 +25,7 @@ func (e *EditFileTool) Name() string {
 }
 
 func (e *EditFileTool) Description() string {
-	return `Replace exact text in an existing file. target must appear once. For empty files, pass target: "". Use empty replacement to delete.`
+	return `Replace one exact occurrence in an existing file. Copy a short, unique block of current file text verbatim into target. Put the desired new text in replacement.`
 }
 
 func (e *EditFileTool) Parameters() map[string]any {
@@ -38,22 +38,62 @@ func (e *EditFileTool) Parameters() map[string]any {
 			},
 			"target": map[string]any{
 				"type":        "string",
-				"description": `Exact text to find and replace. For empty files, use "".`,
+				"description": `Copy the smallest unique block from the current read_file result, including tabs and newlines. If the block changed, reread that range. For empty files, use "".`,
 			},
 			"replacement": map[string]any{
 				"type":        "string",
-				"description": "New text to insert.",
+				"description": `Complete text that should take the target's place. Use "" to delete it.`,
 			},
 		},
-		"required": []string{"path", "target", "replacement"},
+		"required":             []string{"path", "target", "replacement"},
+		"additionalProperties": false,
 	}
 }
 
-func (e *EditFileTool) Run(rawArgs string) (string, error) {
-	var args editFileArgs
+// parseEditFileArgs distinguishes an explicit deletion from a missing replacement.
+func parseEditFileArgs(rawArgs string) (editFileArgs, error) {
+	var (
+		args   editFileArgs
+		fields map[string]json.RawMessage
+	)
 
-	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
-		return "", fmt.Errorf("bad arguments: %w", err)
+	if err := json.Unmarshal([]byte(rawArgs), &fields); err != nil {
+		return args, fmt.Errorf("bad arguments: %w", err)
+	}
+
+	for name := range fields {
+		switch name {
+		case "path", "target", "replacement":
+		default:
+			return args, fmt.Errorf("bad arguments: unknown field %q. Use path, target, and replacement", name)
+		}
+	}
+
+	for _, field := range []struct {
+		name string
+		dest *string
+	}{
+		{"path", &args.Path},
+		{"target", &args.Target},
+		{"replacement", &args.Replacement},
+	} {
+		raw, ok := fields[field.name]
+		if !ok || string(raw) == "null" {
+			return args, fmt.Errorf("bad arguments: %s is required and must be a string", field.name)
+		}
+
+		if err := json.Unmarshal(raw, field.dest); err != nil {
+			return args, fmt.Errorf("bad arguments: %s must be a string: %w", field.name, err)
+		}
+	}
+
+	return args, nil
+}
+
+func (e *EditFileTool) Run(rawArgs string) (string, error) {
+	args, err := parseEditFileArgs(rawArgs)
+	if err != nil {
+		return "", err
 	}
 
 	rawPath := strings.TrimSpace(args.Path)
@@ -110,14 +150,14 @@ func (e *EditFileTool) Run(rawArgs string) (string, error) {
 
 	if count == 0 {
 		if matchesIgnoringWhitespace(content, args.Target) {
-			return "", fmt.Errorf("target text exists in %q but indentation or whitespace differed", rawPath)
+			return "", fmt.Errorf("target text exists in %q but indentation or whitespace differed. Copy the exact tabs, spaces, and newlines from the current file", rawPath)
 		}
 
-		return "", fmt.Errorf("target text not found in %q", rawPath)
+		return "", fmt.Errorf("target text not found in %q. Copy a short, unique block verbatim from the latest read into target. Put proposed changes in replacement. If the block changed since that read, reread just that range", rawPath)
 	}
 
 	if count > 1 {
-		return "", fmt.Errorf("target text appears %d times in %q (must appear exactly once)", count, rawPath)
+		return "", fmt.Errorf("target text appears %d times in %q. Include an adjacent unchanged line in target to identify the intended occurrence", count, rawPath)
 	}
 
 	updated := strings.Replace(content, args.Target, args.Replacement, 1)
