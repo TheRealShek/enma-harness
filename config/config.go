@@ -11,6 +11,7 @@ const (
 
 run_command defaults to the project root and already combines stdout and stderr. Omit cd prefixes and 2>&1. Send one literal command without chaining, pipes, redirects, assignments, or expansions. Preapproved commands must match the listed arguments exactly, including flags and targets.`
 	EvalRootOnlyAddendum = "For preapproved commands, omit cwd or set it to the project root (\".\")."
+	EvalEarlyTestHint    = "If a preapproved test can narrow down the problem, run it early enough to act on failures and verify your final changes."
 )
 
 // Context, streaming, and display settings.

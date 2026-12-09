@@ -71,7 +71,7 @@ func TestEvalFirstRequestUsesTaskSystemPrompt(t *testing.T) {
 		t.Fatalf("unexpected eval messages: %+v", evalMessages)
 	}
 
-	for _, want := range []string{config.DefaultSystemPrompt, config.EvalSystemAddendum, config.EvalRootOnlyAddendum, `"go test -count=1 ./..."`} {
+	for _, want := range []string{config.DefaultSystemPrompt, config.EvalSystemAddendum, config.EvalRootOnlyAddendum, config.EvalEarlyTestHint, `"go test -count=1 ./..."`} {
 		if !strings.Contains(evalMessages[0].Content, want) {
 			t.Errorf("eval system prompt missing %q", want)
 		}

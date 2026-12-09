@@ -261,7 +261,7 @@ func SystemPromptForTask(task Task) string {
 	}
 
 	if len(task.AllowedCommands) > 0 {
-		prompt += "\n\nPreapproved commands for this task: " + displayAllowedCommands(task.AllowedCommands)
+		prompt += "\n\n" + config.EvalEarlyTestHint + "\nPreapproved commands for this task: " + displayAllowedCommands(task.AllowedCommands)
 	}
 
 	return prompt
@@ -337,10 +337,6 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 			return tools.ApprovalResponse{Feedback: feedback}
 		}
 
-		if len(allowed) == 0 {
-			return tools.ApprovalResponse{Feedback: "eval task has no preapproved commands; only automatic literal inspection commands may run"}
-		}
-
 		for _, allowedArgs := range allowed {
 			if slices.Equal(cmdArgs, allowedArgs) {
 				if !isAllowedDir(dir) {
@@ -349,6 +345,14 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 
 				return tools.ApprovalResponse{Approved: true}
 			}
+		}
+
+		if cmdArgs[0] == "grep" || cmdArgs[0] == "rg" {
+			return tools.ApprovalResponse{Feedback: "this search is outside the automatic inspection rules and is not preapproved. Use read_file with offset and limit to inspect a file's surrounding lines"}
+		}
+
+		if len(allowed) == 0 {
+			return tools.ApprovalResponse{Feedback: "eval task has no preapproved commands; only automatic literal inspection commands may run"}
 		}
 
 		return tools.ApprovalResponse{Feedback: fmt.Sprintf("eval policy requires an exact match to a preapproved command. Submitted command preview: %.*q. Preapproved commands: %s", config.EvalCommandPreviewRunes, command, allowedList)}

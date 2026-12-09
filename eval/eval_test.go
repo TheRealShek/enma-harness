@@ -326,6 +326,13 @@ func TestPromptFuncForTask(t *testing.T) {
 	if resp := emptyPrompt(tools.PermissionRequest{Tool: "run_command", Target: "go test ./..."}); resp.Approved || !strings.Contains(resp.Feedback, "no preapproved commands") {
 		t.Fatalf("empty allowlist response = %+v, want denial with empty-allowlist feedback", resp)
 	}
+
+	session := &tools.Session{ProjectRoot: root, DisableGrants: true, Prompt: prompt}
+	out := tools.ExecuteWithSession(session, "run_command", `{"command":"grep -A 5 DispatchRequest webhook/handler.go"}`)
+
+	if !strings.HasPrefix(out, "error: action denied") || !strings.Contains(out, "Use read_file with offset and limit") {
+		t.Fatalf("unsupported inspection got %q, want a denial with a file tool hint", out)
+	}
 }
 
 func TestDisplayAllowedCommands(t *testing.T) {
