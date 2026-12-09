@@ -305,3 +305,15 @@ func TestSavedResultSearchBackends(t *testing.T) {
 		})
 	}
 }
+
+func TestResultSearchExcerptHandlesInvalidUTF8(t *testing.T) {
+	line := "match" + strings.Repeat("\x80", 640)
+	if excerpt := resultSearchExcerpt(line, 0); excerpt != "match�" {
+		t.Fatalf("unexpected excerpt: %q", excerpt)
+	}
+
+	line = strings.Repeat("\x80", 640)
+	if excerpt := resultSearchExcerpt(line, 320); excerpt != "��" {
+		t.Fatalf("unexpected excerpt without rune starts: %q", excerpt)
+	}
+}

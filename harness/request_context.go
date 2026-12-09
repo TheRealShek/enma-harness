@@ -153,6 +153,10 @@ func describeResult(message llm.Message, fn llm.Function) (note, preview string,
 		note += "\n" + failurePreview(body, config.ToolResultDiagnosticBytes, config.ToolResultDiagnosticLines)
 		priority = 2
 	case body != "" && body != header && !toolError:
+		if fn.Name == "edit_file" || fn.Name == "write_file" {
+			body = strings.TrimPrefix(body, header+"\n")
+		}
+
 		tail := tailPreview(body, config.ToolResultPreviewBytes, config.ToolResultPreviewLines)
 		if tail != strings.TrimRight(body, "\n") {
 			preview += "\nShowing the end of the saved output. Use read_tool_result with query to search."

@@ -133,9 +133,14 @@ func ExecuteWithContext(ctx context.Context, s *Session, name, rawArgs string) s
 			trustedPreviewPath(realRoot, filepath.Join(realRoot, displayLabel))
 		out, err = tool.runEdit(normalizedArgs, displayLabel, preview)
 	case *WriteFileTool:
-		out, err = tool.runWrite(normalizedArgs, displayLabel, func(path string) string {
+		if !hasPath {
+			out, err = tool.Run(normalizedArgs)
+			break
+		}
+
+		out, err = tool.runWrite(normalizedArgs, displayLabel, func() string {
 			approved, denial := s.authorize(PermissionRequest{
-				Tool: name, Action: OverwriteExistingFile, Target: path, Decision: Ask,
+				Tool: name, Action: OverwriteExistingFile, Target: realTarget, Decision: Ask,
 				Reason: "replacing a non-empty file requires fresh approval",
 			})
 			if !approved {
@@ -293,11 +298,16 @@ func prepareToolPath(projectRoot, toolName, rawArgs string) (string, string, str
 	return realPath, displayLabel, rawArgs, true
 }
 
-// unwrapPathErr strips os.PathError so wrapped errors do not echo rewritten absolute paths.
+// unwrapPathErr removes host paths from filesystem errors.
 func unwrapPathErr(err error) error {
 	var pe *os.PathError
 	if errors.As(err, &pe) {
 		return pe.Err
+	}
+
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Err
 	}
 
 	return err

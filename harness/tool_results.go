@@ -300,6 +300,13 @@ func runResultSearcher(ctx context.Context, path, name, body, query string) ([]r
 // resultSearchExcerpt keeps a long matching line readable around the match.
 func resultSearchExcerpt(line string, at int) string {
 	const size = config.ToolResultSearchLineBytes
+
+	if !utf8.ValidString(line) {
+		prefix := strings.ToValidUTF8(line[:at], "�")
+		line = prefix + strings.ToValidUTF8(line[at:], "�")
+		at = len(prefix)
+	}
+
 	if len(line) <= size {
 		return line
 	}
@@ -307,11 +314,11 @@ func resultSearchExcerpt(line string, at int) string {
 	start := min(max(0, at-size/4), len(line)-size)
 
 	end := start + size
-	for !utf8.RuneStart(line[start]) {
+	for start < end && !utf8.RuneStart(line[start]) {
 		start++
 	}
 
-	for end < len(line) && !utf8.RuneStart(line[end]) {
+	for end > start && end < len(line) && !utf8.RuneStart(line[end]) {
 		end--
 	}
 

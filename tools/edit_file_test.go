@@ -311,3 +311,19 @@ func TestEditExcerptsRespectTrust(t *testing.T) {
 		}
 	}
 }
+
+// TestEditMismatchLocation requires two distinct anchors to agree before suggesting a read.
+func TestEditMismatchLocation(t *testing.T) {
+	content := "package sample\nfunc calculate() {\n    value := original()\n    return value\n}\n"
+	target := "func calculate() {\n    value := stale()\n    return value"
+
+	if got := editMismatchHint(content, target); !strings.Contains(got, "offset 2") {
+		t.Fatalf("unexpected location: %q", got)
+	}
+
+	target = "func calculate() {\n    return value"
+
+	if got := editMismatchHint(content, target); got != "" {
+		t.Fatalf("conflicting anchors produced a location: %q", got)
+	}
+}

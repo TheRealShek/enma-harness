@@ -57,7 +57,7 @@ func (w *WriteFileTool) Run(rawArgs string) (string, error) {
 }
 
 // runWrite checks the existing file before asking for a whole-file replacement.
-func (w *WriteFileTool) runWrite(rawArgs, label string, approve func(string) string) (string, error) {
+func (w *WriteFileTool) runWrite(rawArgs, label string, approve func() string) (string, error) {
 	var args writeFileArgs
 
 	if err := json.Unmarshal([]byte(rawArgs), &args); err != nil {
@@ -99,7 +99,7 @@ func (w *WriteFileTool) runWrite(rawArgs, label string, approve func(string) str
 				return "", fmt.Errorf("replacing non-empty file %q requires human approval; use edit_file", label)
 			}
 
-			if denial := approve(resolvedPath); denial != "" {
+			if denial := approve(); denial != "" {
 				return "", fmt.Errorf("%s; use edit_file to change %q", strings.TrimPrefix(denial, "error: "), label)
 			}
 		}
