@@ -76,10 +76,12 @@ Keeping `meta.json` separate from `events.jsonl` lets `/rename` and taint update
 
 `cli/display.go` renders streamed tokens with `cli/colors.go`. It shows control characters, invalid UTF-8, and misleading Unicode characters as visible escapes in displayed model text, tool arguments and output, approval prompts, and thread names. Raw tool data stays unchanged. When `ShowThinkingTraces` is false, it runs a rhombus spinner (`◇ ◈ ◆ ◈`) on TTY stdout and clears the line when the answer starts or errors. The harness still captures `reply.Reasoning` and saves it to `events.jsonl`.
 
-Before each request, the runner estimates the size of the messages and tool schemas, including call arguments and reasoning. At 60% of the context window it drops older tool previews until the estimate is within that threshold or only the last three tool batches have previews. If the request still exceeds the estimated input budget with 4,096 tokens reserved for the reply, the runner can shorten recent previews too. It reports an error if the remaining messages do not fit.
+Before each request, the runner estimates the size of the messages and tool schemas, including call arguments and reasoning. It keeps full bounded file and directory pages until context pressure requires compaction. At 60% of the context window it shortens older results until the estimate is within that threshold or only the last three tool batches have previews. It can shorten recent results too if the request would exceed the input budget with 4,096 tokens reserved for the reply. Saved output remains available by path. The runner reports an error if the remaining messages do not fit.
 
 The context badge uses the messages sent in the request and prefers provider usage when available.
 
 ## 5. Runner and CLI loop (`harness/runner.go`, `cli/`, `main.go`)
 
 `harness/runner.go` decouples the prompt-model-tool loop (`Runner.RunPrompt`) from terminal I/O so it can run both interactively and headless. `cli/interactive.go` and `cli/commands.go` wire `threads.Store`, `tools.Session`, and `Runner` for the `You:` loop, while `cli/eval_cmd.go` drives `eval/`. `main.go` dispatches `eval` vs. interactive mode. No thread folder is created on disk until you send a real prompt, so slash-only sessions (`/threads`, `/resume`, `/rename`, `/new`) leave nothing behind.
+
+The eval CLI creates each runner with a task-specific system prompt built from the shared default and the eval policy. The runner sends it on the first request and records it in `thread.started` for replay. Interactive runners start with the shared default.

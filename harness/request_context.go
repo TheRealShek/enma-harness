@@ -98,10 +98,11 @@ func describeResult(message llm.Message, fn llm.Function) (note, preview string,
 	header, body, untrusted, failed := toolOutputParts(message.Content)
 
 	first, _, _ := strings.Cut(body, "\n")
+	toolError := header == "" && strings.HasPrefix(first, "error:")
 	priority = 1
 
 	switch {
-	case strings.HasPrefix(first, "error:"):
+	case toolError:
 		header = tailPreview(first, config.ToolResultPreviewBytes, config.ToolResultPreviewLines)
 	case fn.Name == "read_file" && strings.HasPrefix(first, "Read "):
 		header = first
@@ -129,21 +130,27 @@ func describeResult(message llm.Message, fn llm.Function) (note, preview string,
 		note += "\n" + tailPreview(header, config.ToolResultPreviewBytes, config.ToolResultPreviewLines)
 	}
 
+	// Preserve bounded file and directory pages until compaction actually needs space.
+	filePage := priority == 0 && body != header
 	preview = note
-	if fn.Name == "read_tool_result" && !strings.HasPrefix(first, "error:") {
+
+	switch {
+	case filePage:
+		preview += strings.TrimPrefix(body, header)
+		note += "\nPage content omitted to fit the prompt. Use read_tool_result with the saved output path."
+	case fn.Name == "read_tool_result" && !toolError:
 		preview += "\n" + body
-	} else if body != "" && body != header && !strings.HasPrefix(first, "error:") {
+	case failed && body != "":
+		preview += "\n" + failurePreview(body, config.ToolResultPreviewBytes, config.ToolResultPreviewLines)
+		note += "\n" + failurePreview(body, config.ToolResultDiagnosticBytes, config.ToolResultDiagnosticLines)
+		priority = 2
+	case body != "" && body != header && !toolError:
 		tail := tailPreview(body, config.ToolResultPreviewBytes, config.ToolResultPreviewLines)
-		if tail != body {
+		if tail != strings.TrimRight(body, "\n") {
 			preview += "\nShowing the end of the saved output."
 		}
 
 		preview += "\n" + tail
-	}
-
-	if failed && body != "" {
-		note += "\n" + tailPreview(body, config.ToolResultDiagnosticBytes, config.ToolResultDiagnosticLines)
-		priority = 2
 	}
 
 	if untrusted != "" {
@@ -152,6 +159,33 @@ func describeResult(message llm.Message, fn llm.Function) (note, preview string,
 	}
 
 	return note, preview, priority
+}
+
+// failurePreview preserves the first diagnostics and final status of long command output.
+func failurePreview(text string, byteLimit, lineLimit int) string {
+	text = strings.TrimRight(text, "\n")
+
+	tail := tailPreview(text, byteLimit, lineLimit)
+	if tail == text {
+		return text
+	}
+
+	const marker = "\n[Middle of output omitted]\n"
+
+	headBytes := (byteLimit - len(marker)) / 2
+	headLines := lineLimit / 2
+
+	head := text[:min(len(text), headBytes)]
+	for len(head) > 0 && len(head) < len(text) && !utf8.RuneStart(text[len(head)]) {
+		head = head[:len(head)-1]
+	}
+
+	lines := strings.SplitN(head, "\n", headLines+1)
+	head = strings.Join(lines[:min(len(lines), headLines)], "\n")
+
+	tail = tailPreview(text, byteLimit-len(marker)-headBytes, lineLimit-headLines-1)
+
+	return head + marker + tail
 }
 
 // tailPreview bounds a preview by both bytes and lines without splitting a UTF-8 rune.

@@ -3,6 +3,7 @@ package tools
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -18,6 +19,8 @@ func TestAnalyzeCommand(t *testing.T) {
 		remember bool
 	}{
 		{"pwd", Allow, false},
+		{"! pwd", Ask, false},
+		{"! go test ./...", Ask, false},
 		{"cat 'note.txt'", Allow, false},
 		{"ls -la", Allow, false},
 		{"ls -R", Allow, false},
@@ -91,6 +94,23 @@ func TestAnalyzeCommand(t *testing.T) {
 
 	if req := analyzeCommand("pwd", root, root, true); req.Decision != Ask || req.grantKey != "" {
 		t.Fatalf("tainted request should require fresh approval: %+v", req)
+	}
+}
+
+func TestParseSimpleCommandDiagnostics(t *testing.T) {
+	for command, hint := range map[string]string{
+		"go test ./... 2>&1":             `remove redirect "2>&1"`,
+		"cd /workspace && go test ./...": `"cd ... &&" prefix`,
+		"go test ./... | head":           `operator "|"`,
+		"go test $PACKAGE":               "without shell expansions",
+		"GOFLAGS=-v go test ./...":       "remove shell assignments",
+		"! pwd":                          `shell negation "!"`,
+	} {
+		t.Run(command, func(t *testing.T) {
+			if args, err := ParseSimpleCommand(command); args != nil || err == nil || !strings.Contains(err.Error(), hint) {
+				t.Fatalf("got (%v, %v), want a diagnostic containing %q", args, err, hint)
+			}
+		})
 	}
 }
 

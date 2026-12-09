@@ -1,11 +1,86 @@
 package cli
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/therealshek/enma-harness/config"
+	"github.com/therealshek/enma-harness/harness"
+	"github.com/therealshek/enma-harness/llm"
 )
+
+func TestEvalFirstRequestUsesTaskSystemPrompt(t *testing.T) {
+	root := t.TempDir()
+	tasks := filepath.Join(root, "tasks")
+	task := filepath.Join(tasks, "verification")
+
+	if err := os.MkdirAll(filepath.Join(task, "workspace"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	body := `{"prompt":"Verify the project.","check":["true"],"allowed_commands":["go test -count=1 ./..."],"root_only_commands":true}`
+	if err := os.WriteFile(filepath.Join(task, "task.json"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	requests := make(chan []llm.Message, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode first model request: %v", err)
+			http.Error(w, "invalid request", http.StatusBadRequest)
+
+			return
+		}
+
+		select {
+		case requests <- request.Messages:
+		default:
+			t.Error("unexpected additional model request")
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"}}]}\n\ndata: [DONE]\n\n")
+	}))
+
+	defer server.Close()
+
+	if code := RunEvalCommand([]string{"-tasks", tasks, "-runs", "1", "-url", server.URL}); code != 0 {
+		t.Fatalf("eval exited with %d", code)
+	}
+
+	interactive := harness.NewRunner(nil, root, nil)
+	interactive.APIURL = server.URL
+
+	if err := interactive.RunPrompt(t.Context(), "Verify the project.", harness.TurnHooks{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(requests) != 2 {
+		t.Fatalf("captured %d model requests, want 2", len(requests))
+	}
+
+	evalMessages, interactiveMessages := <-requests, <-requests
+	if len(evalMessages) != 2 || evalMessages[0].Role != "system" || evalMessages[1].Content != "Verify the project." {
+		t.Fatalf("unexpected eval messages: %+v", evalMessages)
+	}
+
+	for _, want := range []string{config.DefaultSystemPrompt, config.EvalSystemAddendum, config.EvalRootOnlyAddendum, config.EvalEarlyTestHint, `"go test -count=1 ./..."`} {
+		if !strings.Contains(evalMessages[0].Content, want) {
+			t.Errorf("eval system prompt missing %q", want)
+		}
+	}
+
+	if len(interactiveMessages) == 0 || interactiveMessages[0].Content != config.DefaultSystemPrompt {
+		t.Errorf("unexpected interactive messages: %+v", interactiveMessages)
+	}
+}
 
 func TestResolveEvalPaths(t *testing.T) {
 	evalsDir := t.TempDir()

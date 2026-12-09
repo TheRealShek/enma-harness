@@ -81,25 +81,34 @@ type Runner struct {
 	MaxTurns          int
 	OnWarning         func(msg string)
 
-	eventSeq     int64
-	conversation []llm.Message
-	toolSession  *tools.Session
-	chatFn       ChatFunc
+	eventSeq            int64
+	conversation        []llm.Message
+	initialSystemPrompt string
+	toolSession         *tools.Session
+	chatFn              ChatFunc
 }
 
 // NewRunner creates a Runner initialized with the default system prompt.
 func NewRunner(store *threads.Store, projectRoot string, toolSession *tools.Session) *Runner {
+	return NewRunnerWithSystemPrompt(store, projectRoot, toolSession, config.DefaultSystemPrompt)
+}
+
+// NewRunnerWithSystemPrompt uses the supplied prompt for new threads on this runner.
+func NewRunnerWithSystemPrompt(store *threads.Store, projectRoot string, toolSession *tools.Session, systemPrompt string) *Runner {
 	if toolSession == nil {
 		toolSession = &tools.Session{ProjectRoot: projectRoot}
 	}
 
+	systemPrompt = cmp.Or(systemPrompt, config.DefaultSystemPrompt)
+
 	return &Runner{
-		Store:        store,
-		ProjectRoot:  projectRoot,
-		Model:        config.DefaultModel,
-		APIURL:       config.ChatCompletionsURL,
-		conversation: []llm.Message{{Role: "system", Content: config.DefaultSystemPrompt}},
-		toolSession:  toolSession,
+		Store:               store,
+		ProjectRoot:         projectRoot,
+		Model:               config.DefaultModel,
+		APIURL:              config.ChatCompletionsURL,
+		conversation:        []llm.Message{{Role: "system", Content: systemPrompt}},
+		initialSystemPrompt: systemPrompt,
+		toolSession:         toolSession,
 	}
 }
 
@@ -276,7 +285,7 @@ func (r *Runner) Reset(name string) {
 	r.ActiveThread = nil
 	r.PendingThreadName = name
 	r.eventSeq = 0
-	r.conversation = []llm.Message{{Role: "system", Content: config.DefaultSystemPrompt}}
+	r.conversation = []llm.Message{{Role: "system", Content: cmp.Or(r.initialSystemPrompt, config.DefaultSystemPrompt)}}
 	r.toolSession.Tainted = false
 	r.toolSession.ClearGrants()
 }

@@ -253,6 +253,53 @@ func ApproveFuncForPolicy(policy, projectRoot string) func(action, target string
 	}
 }
 
+// SystemPromptForTask describes headless permissions before the model calls a tool.
+func SystemPromptForTask(task Task) string {
+	prompt := config.DefaultSystemPrompt + "\n\n" + config.EvalSystemAddendum
+	if task.RootOnlyCommands {
+		prompt += "\n" + config.EvalRootOnlyAddendum
+	}
+
+	if len(task.AllowedCommands) > 0 {
+		prompt += "\n\n" + config.EvalEarlyTestHint + "\nPreapproved commands for this task: " + displayAllowedCommands(task.AllowedCommands)
+	}
+
+	return prompt
+}
+
+// displayAllowedCommands quotes entries and omits any that would exceed the display budget.
+func displayAllowedCommands(commands []string) string {
+	const omittedNote = "(some commands omitted from this display)"
+
+	var out strings.Builder
+
+	omitted := false
+
+	for _, command := range commands {
+		quoted := strconv.Quote(strings.TrimSpace(command))
+		if out.Len()+len(quoted)+len(omittedNote)+4 > config.EvalCommandListBytes {
+			omitted = true
+			continue
+		}
+
+		if out.Len() > 0 {
+			out.WriteString(", ")
+		}
+
+		out.WriteString(quoted)
+	}
+
+	if omitted {
+		if out.Len() > 0 {
+			out.WriteByte(' ')
+		}
+
+		out.WriteString(omittedNote)
+	}
+
+	return out.String()
+}
+
 // PromptFuncForTask builds a headless permission prompt callback for an eval task.
 func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionRequest) tools.ApprovalResponse {
 	approve := ApproveFuncForPolicy(task.ApprovalPolicy, projectRoot)
@@ -263,11 +310,11 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 	for _, rawCmd := range task.AllowedCommands {
 		if args, ok := tools.ParseSimpleCommandArgs(rawCmd); ok {
 			allowed = append(allowed, args)
-			allowedNames = append(allowedNames, strings.TrimSpace(rawCmd))
+			allowedNames = append(allowedNames, rawCmd)
 		}
 	}
 
-	allowedList := strings.Join(allowedNames, ", ")
+	allowedList := displayAllowedCommands(allowedNames)
 	cleanRoot := canonicalDir(projectRoot)
 
 	isAllowedDir := func(dir string) bool {
@@ -279,14 +326,15 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 	}
 
 	checkCommand := func(command, dir string) tools.ApprovalResponse {
-		if len(allowed) == 0 {
-			return tools.ApprovalResponse{Feedback: "eval task has no preapproved commands; only automatic literal inspection commands may run"}
-		}
+		// Diagnose unsupported syntax before comparing literal arguments.
+		cmdArgs, err := tools.ParseSimpleCommand(command)
+		if err != nil {
+			feedback := fmt.Sprintf("eval policy requires a single literal command: %s", err)
+			if len(allowed) > 0 {
+				feedback += ". Preapproved commands: " + allowedList
+			}
 
-		// Require a single simple command with no compound syntax, redirects, or expansions.
-		cmdArgs, ok := tools.ParseSimpleCommandArgs(command)
-		if !ok {
-			return tools.ApprovalResponse{Feedback: fmt.Sprintf("eval policy requires a single literal command with no &&, ;, |, redirects, assignments, or expansions (preapproved: %s)", allowedList)}
+			return tools.ApprovalResponse{Feedback: feedback}
 		}
 
 		for _, allowedArgs := range allowed {
@@ -299,7 +347,15 @@ func PromptFuncForTask(task Task, projectRoot string) func(tools.PermissionReque
 			}
 		}
 
-		return tools.ApprovalResponse{Feedback: fmt.Sprintf("eval policy requires an exact match to a preapproved command: %s", allowedList)}
+		if cmdArgs[0] == "grep" || cmdArgs[0] == "rg" {
+			return tools.ApprovalResponse{Feedback: "this search is outside the automatic inspection rules and is not preapproved. Use read_file with offset and limit to inspect a file's surrounding lines"}
+		}
+
+		if len(allowed) == 0 {
+			return tools.ApprovalResponse{Feedback: "eval task has no preapproved commands; only automatic literal inspection commands may run"}
+		}
+
+		return tools.ApprovalResponse{Feedback: fmt.Sprintf("eval policy requires an exact match to a preapproved command. Submitted command preview: %.*q. Preapproved commands: %s", config.EvalCommandPreviewRunes, command, allowedList)}
 	}
 
 	return func(req tools.PermissionRequest) tools.ApprovalResponse {

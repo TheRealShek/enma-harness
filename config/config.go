@@ -6,7 +6,12 @@ import "time"
 const (
 	ChatCompletionsURL  = "http://localhost:11434/v1/chat/completions"
 	DefaultModel        = "qwen35-4b-32k"
-	DefaultSystemPrompt = "Answer directly. Avoid meta commentary, self-evaluation, and unnecessary explanations. Keep internal reasoning concise and minimal. Explain only when asked or when needed for clarity. Keep responses concise but complete. Use prior tool results and listed paths instead of re-reading unchanged files or retrying missing paths. After editing code, verify behavior with a targeted check or test."
+	DefaultSystemPrompt = "Answer directly. Avoid meta commentary, self-evaluation, and unnecessary explanations. Keep internal reasoning concise and minimal. Explain only when asked or when needed for clarity. Keep responses concise but complete. Use prior tool results and listed paths instead of re-reading unchanged files or retrying missing paths. After editing code, verify behavior with a relevant check or test."
+	EvalSystemAddendum  = `This eval runs without a human approver. Prefer list_files and read_file for inspection. Safe literal inspection commands can also run automatically. Restricted paths are unavailable to run_command. Reading untrusted data blocks subsequent commands and may restrict writes under the task's approval policy.
+
+run_command defaults to the project root and already combines stdout and stderr. Omit cd prefixes and 2>&1. Send one literal command without chaining, pipes, redirects, assignments, or expansions. Preapproved commands must match the listed arguments exactly, including flags and targets.`
+	EvalRootOnlyAddendum = "For preapproved commands, omit cwd or set it to the project root (\".\")."
+	EvalEarlyTestHint    = "If a preapproved test can narrow down the problem, run it early enough to act on failures and verify your final changes."
 )
 
 // Context, streaming, and display settings.
@@ -41,10 +46,12 @@ const (
 
 // Eval runner defaults.
 const (
-	DefaultEvalsDir       = "../enma-evals"
-	DefaultEvalRuns       = 3
-	DefaultEvalMaxTurns   = 10
-	DefaultEvalTimeoutSec = 60
+	DefaultEvalsDir         = "../enma-evals"
+	DefaultEvalRuns         = 3
+	DefaultEvalMaxTurns     = 10
+	DefaultEvalTimeoutSec   = 60
+	EvalCommandListBytes    = 2048
+	EvalCommandPreviewRunes = 160
 )
 
 // Tool limits and untrusted path marker.

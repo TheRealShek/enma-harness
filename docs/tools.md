@@ -1,10 +1,10 @@
 # Tool flows
 
-Enma exposes five tools to the model. Each diagram follows a request from the model through permission checks and execution, then back to the model with a result. These are approximate flows of the current implementation, not proposed behavior.
+Enma exposes six tools to the model. Each diagram follows a request from the model through permission checks and execution, then back to the model with a result.
 
 ## How to read the diagrams
 
-The harness executes tool calls sequentially. Project tools run through `tools.ExecuteWithContext`. It records results and available permission events, persists session taint, and adds each result to the conversation. Saved threads write one file per result under `tool-results/`. The model sees the thread-relative path, status, and a bounded preview. After processing the response's tool calls, it asks the model for its next response. The model can request another tool or finish its answer.
+The harness executes tool calls sequentially. Project tools run through `tools.ExecuteWithContext`. It records results and available permission events, persists session taint, and adds each result to the conversation. Saved threads write one file per result under `tool-results/`. The model sees the saved path and status, along with the full bounded page for file reads and directory listings when it fits the prompt. Compacted pages retain their header and saved path. Long command failures show the beginning and end of the captured output.
 
 For file tools, relative paths resolve against the project root. Permission checks inspect the real target, including symlinks and the nearest existing parent of a new path. Secret access, sensitive writes, and access outside the project can require approval. Reads under the configured system and Go dependency allowlist are exempt from outside-project approval. All file writes require approval when the session is tainted.
 
@@ -61,7 +61,7 @@ Output begins with a `List "<path>" (complete, N entries)` or `List "<path>" (en
 
 ## `edit_file`
 
-**Purpose:** Replace one exact occurrence of text in an existing file. **Inputs:** required `path`, `target`, and `replacement`. An empty replacement deletes the matched text.
+**Purpose:** Replace one exact occurrence of text in an existing file. **Inputs:** `path`, `target`, and `replacement` are required strings. Unknown fields and `null` values are rejected. An explicit empty replacement deletes the matched text.
 
 ```mermaid
 flowchart TD
@@ -82,7 +82,7 @@ flowchart TD
     N -.->|Another edit needed| M
 ```
 
-No match or multiple matches returns an error without editing. A whitespace-only mismatch can produce a diagnostic hint, but the tool never performs a fuzzy replacement. It uses the shared atomic-write helper to replace the file through a temporary file in the same directory.
+Copy a short, unique block of current file text verbatim into `target` and put the desired text in `replacement`. If the target is missing, reread the relevant range if it changed and copy the exact text. For whitespace differences, preserve tabs, spaces, and newlines. For duplicate matches, add adjacent unchanged text to identify the intended occurrence. Mismatches leave the file untouched. Successful edits use the shared atomic-write helper.
 
 ## `write_file`
 
@@ -144,6 +144,8 @@ flowchart TD
 The AST provides structure; policy determines permission. Recognized literal inspection commands and command-specific flags (including `ls -R`/`--recursive` and `rg -g`/`--glob` with literal non-dash-leading globs) can allow automatically. Invalid syntax and known forbidden operations deny. Assignments, expansions, redirects, compound syntax, destructive commands, and tainted sessions require fresh approval unless a mandatory denial applies first. For example, `rm file.txt` asks, while `rm -rf .` denies. Because `cwd` defaults to the project root and stdout/stderr are already combined, the tool description steers models away from `cd`, chaining, pipes, and `2>&1`, and toward file tools for reading and editing. The parser cannot determine every action performed by scripts, interpreters, or build hooks.
 
 Eligible Go and Git command types can receive session grants with the same flags and working directory while package or path targets vary. Every new request is analyzed before a grant is considered. Grants expire on exit, `/new`, or `/resume`; they are not restored from logs. A rejected request never executes, and a corrected request passes through the whole flow again.
+
+Shell negation (`!`) requires fresh approval in interactive sessions and is rejected in headless evals. Eval command denials identify unsupported shell syntax and show preapproved commands when available.
 
 The sandbox mounts the writable project at `/workspace` and configured runtime paths read-only. It uses private home and temporary directories, a clean environment, and no network. Existing secret paths and project paths named `untrusted` are masked. Existing sensitive metadata is read-only. A working directory within a masked untrusted path is rejected. Use `read_file` or `list_files` to inspect marked paths. Defaults are a 30-second execution timeout, a 16 KiB command limit, and the last 32 KiB of retained combined stdout/stderr. Results include `output`, `exit_code`, and optional `truncated`, `error`, and `sandbox_notice` fields. The notice tells the model when untrusted project paths were masked. Early validation and permission failures return error text.
 

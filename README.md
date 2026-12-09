@@ -10,7 +10,7 @@ Install Go and start an OpenAI-compatible chat completions server. The default b
 go run .
 ```
 
-Enter a request at the `You:` prompt. Threads and captured tool output are saved under `~/.enma/threads/`. Enma shortens older tool previews as the context fills and can read the saved output on demand.
+Enter a request at the `You:` prompt. Threads and captured tool output are saved under `~/.enma/threads/`. Enma shows complete file and directory pages when they fit, then shortens older results as the context fills. It can read saved output on demand.
 
 - `/threads [page]` lists saved threads for the current directory.
 - `/resume [name-or-id]` resumes a thread or opens the thread picker.
@@ -23,4 +23,4 @@ Run `go test -race ./...`. Shell execution and its integration tests require Lin
 
 - [Tools](docs/tools.md) covers tool flows and approvals.
 - [Architecture](docs/architecture.md) explains the harness and sandbox limits.
-- [Evals](docs/evals.md) explains how to run benchmarks.
+- [Evals](docs/evals.md) explains how to run benchmarks and configure preapproved commands for headless trials.
