@@ -43,6 +43,8 @@ func TestMalformedEditArgumentsLeaveFileUnchanged(t *testing.T) {
 		{`{"target":"x","replacement":"x"}`, "path is required"},
 		{`{"path":null,"target":"x","replacement":"x"}`, "path is required"},
 		{`{"Path":"handler.go","target":"dispatch := makeDispatch()","replacement":""}`, `unknown field "Path"`},
+		{`{"path":"handler.go","target":"x","replacement":"","match_indent":null}`, "match_indent must be a boolean"},
+		{`{"path":"handler.go","target":"x","replacement":"","match_indent":"true"}`, "match_indent must be a boolean"},
 	} {
 		result := ExecuteWithSession(session, "edit_file", tc.args)
 		if !strings.Contains(result, tc.want) {
@@ -325,5 +327,54 @@ func TestEditMismatchLocation(t *testing.T) {
 
 	if got := editMismatchHint(content, target); got != "" {
 		t.Fatalf("conflicting anchors produced a location: %q", got)
+	}
+}
+
+// TestEditFileMatchIndent exercises the explicit retry through the model-facing tool path.
+func TestEditFileMatchIndent(t *testing.T) {
+	const (
+		file        = "func send() {\n\tcall(\n\t\toldValue,\n\n\t)\n}\n"
+		target      = "call(\n\toldValue,\n\n)"
+		replacement = "call(\n\tnewValue,\n\n)"
+		edited      = "func send() {\n\tcall(\n\t\tnewValue,\n\n\t)\n}\n"
+	)
+
+	for _, tc := range []struct {
+		name, file, target, replacement, want, message string
+		matchIndent                                    bool
+	}{
+		{"hint without writing", file, target, replacement, file, "retry", false},
+		{"uniform retry preserves nesting and blank lines", file, target, replacement, edited, "uniform indentation match", true},
+		{"already indented replacement", file, target, "\tcall(\n\t\tnewValue,\n\n\t)", edited, "uniform indentation match", true},
+		{"deletes with exact trailing newline", file, target + "\n", "", "func send() {\n}\n", "uniform indentation match", true},
+		{"exact match takes precedence", file + "call(\n\toldValue,\n\n)\n", target, replacement, file + replacement + "\n", "Successfully replaced", true},
+		{"ambiguous at different depths", file + "\t\tcall(\n\t\t\toldValue,\n\n\t\t)\n", target, replacement, file + "\t\tcall(\n\t\t\toldValue,\n\n\t\t)\n", "multiple matching blocks", true},
+		{"nonuniform indentation", file, "call(\noldValue,\n\n)", replacement, file, "no whole-line block", true},
+		{"inline whitespace differs", file, "call(\n\toldValue ,\n\n)", replacement, file, "no whole-line block", true},
+		{"partial line", file, "call(\n\toldValue", replacement, file, "no whole-line block", true},
+		{"replacement has a different base", file, target, "   callOther()", file, "replacement indentation", true},
+		{"keeps CRLF boundary", "\tcall(\r\n\t\toldValue,\r\n\t)\r\n", "call(\r\n\toldValue,\r\n)", "call(\r\n\tnewValue,\r\n)", "\tcall(\r\n\t\tnewValue,\r\n\t)\r\n", "uniform indentation match", true},
+		{"mismatched line endings", "\tcall(\r\n\t\toldValue,\r\n\t)\r\n", "call(\n\toldValue,\n)", replacement, "\tcall(\r\n\t\toldValue,\r\n\t)\r\n", "no whole-line block", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+
+			path := filepath.Join(root, "handler.go")
+			if err := os.WriteFile(path, []byte(tc.file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			args := editFileArgs{Path: "handler.go", Target: tc.target, Replacement: tc.replacement, MatchIndent: tc.matchIndent}
+
+			out := ExecuteWithSession(&Session{ProjectRoot: root}, "edit_file", mustJSON(t, args))
+			if !strings.Contains(strings.ToLower(out), strings.ToLower(tc.message)) {
+				t.Fatalf("output = %q, want %q", out, tc.message)
+			}
+
+			got, err := os.ReadFile(path)
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("file = %q, want %q (read error: %v)", got, tc.want, err)
+			}
+		})
 	}
 }

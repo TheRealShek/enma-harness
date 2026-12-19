@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -20,6 +21,7 @@ type editFileArgs struct {
 	Path        string `json:"path"`
 	Target      string `json:"target"`
 	Replacement string `json:"replacement"`
+	MatchIndent bool   `json:"match_indent,omitempty"`
 }
 
 func (e *EditFileTool) Name() string {
@@ -27,7 +29,7 @@ func (e *EditFileTool) Name() string {
 }
 
 func (e *EditFileTool) Description() string {
-	return `Replace one exact occurrence in an existing file. Copy a short, unique block of current file text verbatim into target. Put the desired new text in replacement.`
+	return `Replace one exact occurrence in an existing file. Copy a short, unique block of current file text verbatim into target. Put the desired new text in replacement. Retry with match_indent only when the tool suggests a uniform indentation correction.`
 }
 
 func (e *EditFileTool) Parameters() map[string]any {
@@ -45,6 +47,10 @@ func (e *EditFileTool) Parameters() map[string]any {
 			"replacement": map[string]any{
 				"type":        "string",
 				"description": `Complete text that should take the target's place. Use "" to delete it.`,
+			},
+			"match_indent": map[string]any{
+				"type":        "boolean",
+				"description": "Default false. Retry a unique whole-line match missing the same leading spaces or tabs on every nonblank line. A replacement at the target's base indentation is shifted to the file's base. Use exact edits for indentation-sensitive text such as multiline literals.",
 			},
 		},
 		"required":             []string{"path", "target", "replacement"},
@@ -65,9 +71,9 @@ func parseEditFileArgs(rawArgs string) (editFileArgs, error) {
 
 	for name := range fields {
 		switch name {
-		case "path", "target", "replacement":
+		case "path", "target", "replacement", "match_indent":
 		default:
-			return args, fmt.Errorf("bad arguments: unknown field %q. Use path, target, and replacement", name)
+			return args, fmt.Errorf("bad arguments: unknown field %q. Use path, target, replacement, and optional match_indent", name)
 		}
 	}
 
@@ -89,6 +95,12 @@ func parseEditFileArgs(rawArgs string) (editFileArgs, error) {
 		}
 	}
 
+	if raw, present := fields["match_indent"]; present {
+		if string(raw) == "null" || json.Unmarshal(raw, &args.MatchIndent) != nil {
+			return args, fmt.Errorf("bad arguments: match_indent must be a boolean")
+		}
+	}
+
 	return args, nil
 }
 
@@ -96,7 +108,7 @@ func (e *EditFileTool) Run(rawArgs string) (string, error) {
 	return e.runEdit(rawArgs, "", false)
 }
 
-// runEdit replaces exact text and reports a bounded excerpt on trusted paths.
+// runEdit finds a unique target, applies the edit, and reports the resulting text on trusted paths.
 func (e *EditFileTool) runEdit(rawArgs, label string, preview bool) (string, error) {
 	args, err := parseEditFileArgs(rawArgs)
 	if err != nil {
@@ -150,27 +162,13 @@ func (e *EditFileTool) runEdit(rawArgs, label string, preview bool) (string, err
 		return "", fmt.Errorf("file %q is not empty; target must match existing text", label)
 	}
 
-	count := strings.Count(content, args.Target)
-	switch {
-	case count == 0:
-		detail := ""
-		if preview {
-			detail = editMismatchHint(content, args.Target)
-		}
-
-		normalized := strings.Join(strings.Fields(args.Target), " ")
-		if detail == "" && len(normalized) >= 5 && strings.Contains(strings.Join(strings.Fields(content), " "), normalized) {
-			return "", fmt.Errorf("target text exists in %q but indentation or whitespace differed. Copy the exact tabs, spaces, and newlines from the current file", label)
-		}
-
-		return "", fmt.Errorf("target text not found in %q. Copy a short, unique block verbatim from the latest read into target. Put proposed changes in replacement%s", label, detail)
-	case count > 1:
-		return "", fmt.Errorf("target text appears %d times in %q. Include an adjacent unchanged line in target to identify the intended occurrence", count, label)
+	start, end, replacement, recovered, err := locateEdit(content, label, args, preview)
+	if err != nil {
+		return "", err
 	}
 
 	// Write the replacement and describe the new contents.
-	start := strings.Index(content, args.Target)
-	updated := content[:start] + args.Replacement + content[start+len(args.Target):]
+	updated := content[:start] + replacement + content[end:]
 
 	if err := atomicWriteFile(resolvedPath, []byte(updated), info.Mode().Perm(), nil); err != nil {
 		return "", fmt.Errorf("failed to write file %q: %w", label, unwrapPathErr(err))
@@ -179,18 +177,229 @@ func (e *EditFileTool) runEdit(rawArgs, label string, preview bool) (string, err
 	message := fmt.Sprintf("Successfully replaced 1 occurrence in %q.", label)
 	if content == "" {
 		message = fmt.Sprintf("Successfully wrote to empty file %q.", label)
+	} else if recovered {
+		message = fmt.Sprintf("Successfully replaced 1 occurrence in %q using a uniform indentation match.", label)
 	}
 
 	if preview && updated != "" {
 		lines := strings.Split(updated, "\n")
 		first := strings.Count(updated[:start], "\n")
-		last := first + strings.Count(strings.TrimSuffix(args.Replacement, "\n"), "\n")
+		last := first + strings.Count(strings.TrimSuffix(replacement, "\n"), "\n")
 		from := max(0, first-2)
 		to := min(len(lines), last+3, from+config.EditPreviewLines)
 		message += editExcerpt(lines, from, to, "Current file")
 	}
 
 	return message, nil
+}
+
+// locateEdit gives exact matches precedence and only recovers an opted-in indentation mismatch.
+func locateEdit(content, label string, args editFileArgs, preview bool) (start, end int, replacement string, recovered bool, err error) {
+	count := strings.Count(content, args.Target)
+	if count == 1 {
+		start := strings.Index(content, args.Target)
+		return start, start + len(args.Target), args.Replacement, false, nil
+	}
+
+	if count > 1 {
+		return 0, 0, "", false, fmt.Errorf("target text appears %d times in %q. Include an adjacent unchanged line in target to identify the intended occurrence", count, label)
+	}
+
+	var repair indentEditMatch
+
+	matches := 0
+	if preview || args.MatchIndent {
+		repair, matches = findIndentEditMatch(content, args.Target)
+	}
+
+	if args.MatchIndent && matches == 1 {
+		replacement, ok := indentEditReplacement(args.Replacement, args.Target, repair.prefix)
+		if !ok {
+			return 0, 0, "", false, fmt.Errorf("replacement indentation in %q differs from both the target and file base indentation. Align it with either before retrying", label)
+		}
+
+		return repair.start, repair.end, replacement, true, nil
+	}
+
+	detail := ""
+	if preview {
+		detail = editMismatchHint(content, args.Target)
+	}
+
+	if args.MatchIndent {
+		if matches > 1 {
+			return 0, 0, "", false, fmt.Errorf("match_indent found multiple matching blocks in %q. Include an adjacent unchanged line to make the target unique%s", label, detail)
+		}
+
+		return 0, 0, "", false, fmt.Errorf("match_indent found no whole-line block in %q with the same missing spaces or tabs on every nonblank line. Copy the exact current target%s", label, detail)
+	}
+
+	if matches == 1 {
+		if _, usable := indentEditReplacement(args.Replacement, args.Target, repair.prefix); usable {
+			return 0, 0, "", false, fmt.Errorf("target indentation differs in %q. Retry the same edit with match_indent: true if it is safe to adjust leading indentation%s", label, detail)
+		}
+	}
+
+	normalized := strings.Join(strings.Fields(args.Target), " ")
+	if detail == "" && len(normalized) >= 5 && strings.Contains(strings.Join(strings.Fields(content), " "), normalized) {
+		return 0, 0, "", false, fmt.Errorf("target text exists in %q but indentation or whitespace differed. Copy the exact tabs, spaces, and newlines from the current file", label)
+	}
+
+	return 0, 0, "", false, fmt.Errorf("target text not found in %q. Copy a short, unique block verbatim from the latest read into target. Put proposed changes in replacement%s", label, detail)
+}
+
+type indentEditLine struct {
+	start  int
+	text   string
+	ending string
+}
+
+type indentEditMatch struct {
+	start, end int
+	prefix     string
+}
+
+// fileEditLines separates line endings without losing their original byte positions.
+func fileEditLines(text string) []indentEditLine {
+	var lines []indentEditLine
+
+	for start := 0; start < len(text); {
+		line, rest, newline := strings.Cut(text[start:], "\n")
+
+		ending := ""
+		if newline {
+			ending = "\n"
+
+			if strings.HasSuffix(line, "\r") {
+				line = strings.TrimSuffix(line, "\r")
+				ending = "\r\n"
+			}
+		}
+
+		lines = append(lines, indentEditLine{start: start, text: line, ending: ending})
+		start = len(text) - len(rest)
+	}
+
+	return lines
+}
+
+// findIndentEditMatch scans for one full-line match with the same missing prefix on every nonblank line.
+func findIndentEditMatch(content, target string) (indentEditMatch, int) {
+	wanted := fileEditLines(target)
+
+	anchor := slices.IndexFunc(wanted, func(line indentEditLine) bool {
+		return strings.Trim(line.text, " \t") != ""
+	})
+	if anchor < 0 {
+		return indentEditMatch{}, 0
+	}
+
+	lines := fileEditLines(content)
+
+	var match indentEditMatch
+
+	count := 0
+
+	for i := 0; i+len(wanted) <= len(lines); i++ {
+		prefix, ok := strings.CutSuffix(lines[i+anchor].text, wanted[anchor].text)
+		if !ok || prefix == "" || strings.Trim(prefix, " \t") != "" {
+			continue
+		}
+
+		candidate := lines[i : i+len(wanted)]
+		if !hasUniformIndent(candidate, wanted, prefix) {
+			continue
+		}
+
+		count++
+		last := candidate[len(candidate)-1]
+		match = indentEditMatch{
+			start:  candidate[0].start,
+			end:    last.start + len(last.text) + len(wanted[len(wanted)-1].ending),
+			prefix: prefix,
+		}
+
+		if count == 2 {
+			break
+		}
+	}
+
+	return match, count
+}
+
+// hasUniformIndent compares content and line endings without normalizing inline whitespace.
+func hasUniformIndent(lines, wanted []indentEditLine, prefix string) bool {
+	for i, line := range wanted {
+		actual := lines[i]
+		if line.ending != "" && line.ending != actual.ending {
+			return false
+		}
+
+		if line.text == "" && actual.text == "" {
+			continue
+		}
+
+		if text, ok := strings.CutPrefix(actual.text, prefix); !ok || text != line.text {
+			return false
+		}
+	}
+
+	return true
+}
+
+// baseEditIndent finds the shared ASCII indentation of the nonblank lines.
+func baseEditIndent(lines []indentEditLine) (string, bool) {
+	var base string
+
+	found := false
+
+	for _, line := range lines {
+		rest := strings.TrimLeft(line.text, " \t")
+		if rest == "" {
+			continue
+		}
+
+		indent := line.text[:len(line.text)-len(rest)]
+		if !found {
+			base, found = indent, true
+			continue
+		}
+
+		base = base[:min(len(base), len(indent))]
+		for !strings.HasPrefix(indent, base) {
+			base = base[:len(base)-1]
+		}
+	}
+
+	return base, found
+}
+
+// indentEditReplacement shifts only replacements expressed at the target's base indentation.
+func indentEditReplacement(replacement, target, prefix string) (string, bool) {
+	lines := fileEditLines(replacement)
+	base, nonblank := baseEditIndent(lines)
+
+	targetBase, _ := baseEditIndent(fileEditLines(target))
+	if !nonblank || base == prefix+targetBase {
+		return replacement, true
+	}
+
+	if base != targetBase {
+		return "", false
+	}
+
+	var shifted strings.Builder
+
+	for _, line := range lines {
+		if strings.Trim(line.text, " \t") != "" {
+			shifted.WriteString(prefix)
+		}
+
+		shifted.WriteString(line.text)
+		shifted.WriteString(line.ending)
+	}
+
+	return shifted.String(), true
 }
 
 // atomicWriteFile syncs a temporary file before publishing it in the same directory.

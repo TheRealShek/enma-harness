@@ -33,7 +33,7 @@ The model can't touch your disk on its own. It asks the harness to run a tool re
 
 - `read_file` reads UTF-8 line slices capped by `ReadFileMaxLines` and `ReadFileMaxBytes` (8% of `MaxContextTokens * 4`, using roughly four bytes per token).
 - `list_files` paginates directory entries capped by `ListFilesMaxEntries`, marking folders with `/`.
-- `edit_file` replaces one exact substring in an existing file via the atomic write helper. It can return bounded source excerpts for trusted project paths.
+- `edit_file` replaces one exact substring via the atomic write helper. An explicit retry can restore a uniform missing indent in one unique whole-line block. It can return bounded excerpts for trusted project paths.
 - `write_file` creates new UTF-8 files and missing parent folders. Existing files require `overwrite: true`. Non-empty files also require fresh human approval.
 - `run_command` analyzes Bash syntax, evaluates permissions, and executes inside a fixed Linux sandbox. Failed Go commands can suggest a file slice for one verified compiler location.
 - `read_tool_result` pages or searches verified saved output from the active thread.

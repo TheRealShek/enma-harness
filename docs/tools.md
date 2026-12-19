@@ -61,7 +61,7 @@ Output begins with a `List "<path>" (complete, N entries)` or `List "<path>" (en
 
 ## `edit_file`
 
-**Purpose:** Replace one exact occurrence of text in an existing file. **Inputs:** `path`, `target`, and `replacement` are required strings. Unknown fields and `null` values are rejected. An explicit empty replacement deletes the matched text.
+**Purpose:** Replace one occurrence of text in an existing file. **Inputs:** `path`, `target`, and `replacement` are required strings. The optional boolean `match_indent` defaults to `false`. Unknown fields and `null` values are rejected. An explicit empty replacement deletes the matched text.
 
 ```mermaid
 flowchart TD
@@ -73,7 +73,7 @@ flowchart TD
     A -->|Reject or feedback| D["Return rejection, including any feedback"]
     V --> E{"File empty?"}
     E -->|Yes| B["Require empty target; use replacement as new content"]
-    E -->|No| C["Require nonempty target matching exactly once; replace it"]
+    E -->|No| C["Match exactly, or restore a unique missing indent on explicit retry"]
     B --> W["Write temp file, sync, preserve permissions, rename into place"]
     C --> W
     W --> R["Return edit confirmation and bounded context for trusted paths"]
@@ -83,6 +83,8 @@ flowchart TD
 ```
 
 Copy a short, unique block of current file text verbatim into `target`. Successful edits report the project-relative path and a short excerpt for trusted project files. The error can show the exact source when one block matches except for whitespace, or suggest a starting line when unchanged lines identify one likely location. Line labels sit outside the source. Ambiguous and missing targets leave the file untouched. For duplicate matches, add adjacent unchanged text to identify the intended occurrence.
+
+If the editor suggests `match_indent: true`, retry with the same target and replacement. Exact matches take precedence. An indentation retry requires one whole-line block in the current file with the same extra leading spaces or tabs on every nonblank line. Text inside each line and requested line endings must match. A replacement at the target's base indentation gets the same missing prefix. A replacement already at the file's base indentation is used as supplied. Use exact edits for indentation-sensitive text such as multiline literals.
 
 ## `write_file`
 

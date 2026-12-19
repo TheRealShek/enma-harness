@@ -1,6 +1,6 @@
 # Enma Harness evals
 
-Eval trials use the same request budgeting and tool-result retrieval as interactive sessions. Stored tool results remain available to trace checks even when the model sees only a preview. The model can search a saved result with `read_tool_result` and `query`.
+Eval trials use the same request budgeting and tool-result retrieval as interactive sessions. Stored tool results remain available to trace checks even when the model sees only a preview. The model can search a saved result with `read_tool_result` and `query`, or retry an edit with `match_indent: true` when the tool identifies one uniform indentation mismatch.
 
 The `eval` subcommand measures how harness changes (prompts, tool limits, error feedback, compaction, and security gates) affect a fixed model across repeated trials.
 
